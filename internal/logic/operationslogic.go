@@ -6,8 +6,8 @@ package logic
 import (
 	"context"
 
-	"github.com/gja000/operations/operations/internal/svc"
-	"github.com/gja000/operations/operations/internal/types"
+	"github.com/gja000/operations/internal/svc"
+	"github.com/gja000/operations/internal/types"
 
 	"github.com/zeromicro/go-zero/core/logx"
 )
@@ -27,7 +27,9 @@ func NewOperationsLogic(ctx context.Context, svcCtx *svc.ServiceContext) *Operat
 }
 
 func (l *OperationsLogic) Operations(req *types.Request) (resp *types.Response, err error) {
-	// todo: add your logic here and delete this line
+	l.Logger.Infof("receive request, name=%s", req.Name)
 
-	return
+	return &types.Response{
+		Message: "hello " + req.Name,
+	}, nil
 }

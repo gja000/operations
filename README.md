@@ -1,8 +1,87 @@
 # operations
-go-zero API 模板项目
+
+基于 [go-zero](https://github.com/zeromicro/go-zero) 的 API 模板项目，可直接作为新服务骨架使用。
+
+## 目录结构
+
+```
+.
+├── etc/
+│   ├── operations-api.yaml            # 本地配置（不入库，需从模板复制）
+│   └── operations-api.yaml.template   # 配置模板（入库）
+├── internal/
+│   ├── config/                        # 配置结构体
+│   ├── handler/                       # HTTP 处理器与路由（routes.go 由 goctl 生成）
+│   ├── logic/                         # 业务逻辑
+│   ├── svc/                           # 服务上下文（DB、Redis 等依赖挂载点）
+│   └── types/                         # 请求/响应结构体（goctl 生成）
+├── operations.api                     # API 定义文件
+├── operations.go                      # 入口 main（goctl 生成）
+├── go.mod
+└── go.sum
+```
 
 ## 前置依赖
-- Go 1.21+
-- goctl
+
+- Go 1.25+（go-zero v1.11.0 最低要求）
+- goctl（可选，仅修改 `.api` 后重新生成代码时需要）
+
 ```bash
 go install github.com/zeromicro/go-zero/tools/goctl@latest
+```
+
+## 快速开始
+
+```bash
+# 1. 准备本地配置（真实 yaml 已被 .gitignore 忽略，不会入库）
+cp etc/operations-api.yaml.template etc/operations-api.yaml
+
+# 2. 拉取依赖
+go mod tidy
+
+# 3. 启动服务（在仓库根目录执行）
+go run .
+```
+
+启动成功后监听 `0.0.0.0:8888`，可通过 `-f` 指定其他配置文件：
+
+```bash
+go run . -f etc/operations-api.yaml
+```
+
+## 接口说明
+
+| 方法 | 路径 | 说明 | 成功响应示例 |
+|---|---|---|---|
+| GET | `/health` | 健康检查 | `{"status":"ok"}` |
+| GET | `/hello` | 示例接口 | `{"msg":"hello go-zero"}` |
+| GET | `/from/:name` | 路径参数示例，`name` 仅允许 `you` 或 `me` | `{"message":"hello you"}` |
+
+```bash
+curl http://127.0.0.1:8888/health
+curl http://127.0.0.1:8888/hello
+curl http://127.0.0.1:8888/from/you
+# 非法参数返回 400：curl http://127.0.0.1:8888/from/abc
+```
+
+## 新增接口
+
+1. 编辑 `operations.api`，例如：
+
+   ```go
+   @handler PingHandler
+   get /ping returns (PingResp)
+   ```
+
+2. 重新生成代码（会补齐 handler/logic/routes，已有业务代码不会被覆盖）：
+
+   ```bash
+   goctl api go -api operations.api -dir . --style gozero
+   ```
+
+3. 在 `internal/logic/` 中补充实现，再执行 `go run .`。
+
+## 配置与安全
+
+- 敏感信息（数据库密码、AK/SK、token）只允许写在 `etc/operations-api.yaml`、`etc/*.local.yaml`、`etc/*.secret.yaml`，这些文件都已被 `.gitignore` 忽略。
+- 仓库中只保留 `etc/operations-api.yaml.template`，请不要把真实配置反向提交进去。

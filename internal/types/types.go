@@ -3,6 +3,14 @@
 
 package types
 
+type HealthResp struct {
+	Status string `json:"status"`
+}
+
+type HelloResp struct {
+	Msg string `json:"msg"`
+}
+
 type Request struct {
 	Name string `path:"name,options=you|me"`
 }

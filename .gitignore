@@ -13,8 +13,12 @@
 *.swo
 
 # 业务配置：忽略真实yaml，只提交模板
+# 注意：etc/ 位于仓库根目录，这里的模式是锚定根目录的
 etc/*.yaml
 !etc/*.yaml.template
+# 本地/敏感覆盖配置
+etc/*.local.yaml
+etc/*.secret.yaml
 
 # Go相关
 *.test

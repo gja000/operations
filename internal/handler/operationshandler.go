@@ -6,9 +6,9 @@ package handler
 import (
 	"net/http"
 
-	"github.com/gja000/operations/operations/internal/logic"
-	"github.com/gja000/operations/operations/internal/svc"
-	"github.com/gja000/operations/operations/internal/types"
+	"github.com/gja000/operations/internal/logic"
+	"github.com/gja000/operations/internal/svc"
+	"github.com/gja000/operations/internal/types"
 	"github.com/zeromicro/go-zero/rest/httpx"
 )
 

@@ -7,9 +7,9 @@ import (
 	"flag"
 	"fmt"
 
-	"github.com/gja000/operations/operations/internal/config"
-	"github.com/gja000/operations/operations/internal/handler"
-	"github.com/gja000/operations/operations/internal/svc"
+	"github.com/gja000/operations/internal/config"
+	"github.com/gja000/operations/internal/handler"
+	"github.com/gja000/operations/internal/svc"
 
 	"github.com/zeromicro/go-zero/core/conf"
 	"github.com/zeromicro/go-zero/rest"

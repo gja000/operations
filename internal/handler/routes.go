@@ -6,7 +6,7 @@ package handler
 import (
 	"net/http"
 
-	"github.com/gja000/operations/operations/internal/svc"
+	"github.com/gja000/operations/internal/svc"
 
 	"github.com/zeromicro/go-zero/rest"
 )
@@ -18,6 +18,16 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 				Method:  http.MethodGet,
 				Path:    "/from/:name",
 				Handler: OperationsHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/health",
+				Handler: HealthHandler(serverCtx),
+			},
+			{
+				Method:  http.MethodGet,
+				Path:    "/hello",
+				Handler: HelloHandler(serverCtx),
 			},
 		},
 	)

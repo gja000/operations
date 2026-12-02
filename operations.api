@@ -8,8 +8,22 @@ type Response {
 	Message string `json:"message"`
 }
 
+type HelloResp {
+	Msg string `json:"msg"`
+}
+
+type HealthResp {
+	Status string `json:"status"`
+}
+
 service operations-api {
 	@handler OperationsHandler
 	get /from/:name (Request) returns (Response)
+
+	@handler HelloHandler
+	get /hello returns (HelloResp)
+
+	@handler HealthHandler
+	get /health returns (HealthResp)
 }
 

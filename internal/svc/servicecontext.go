@@ -4,7 +4,7 @@
 package svc
 
 import (
-	"github.com/gja000/operations/operations/internal/config"
+	"github.com/gja000/operations/internal/config"
 )
 
 type ServiceContext struct {

@@ -1,6 +1,6 @@
 module github.com/gja000/operations
 
-go 1.27.1
+go 1.25.0
 
 require github.com/zeromicro/go-zero v1.11.0
 
