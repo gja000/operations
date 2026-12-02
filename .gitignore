@@ -1,0 +1,27 @@
+# 二进制产物
+*.exe
+*.bin
+*.out
+/pb
+/tmp
+/dist
+
+# IDE配置
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 业务配置：忽略真实yaml，只提交模板
+etc/*.yaml
+!etc/*.yaml.template
+
+# Go相关
+*.test
+coverage.out
+go.work
+go.work.sum
+
+# 日志、性能文件
+/logs
+*.pprof
