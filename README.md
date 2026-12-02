@@ -17,6 +17,7 @@
 │   └── types/                         # 请求/响应结构体（goctl 生成）
 ├── operations.api                     # API 定义文件
 ├── operations.go                      # 入口 main（goctl 生成）
+├── web/                               # 前端（Vue 3 + Vite，ZMONIT 运维平台页面）
 ├── go.mod
 └── go.sum
 ```
@@ -80,6 +81,18 @@ curl http://127.0.0.1:8888/from/you
    ```
 
 3. 在 `internal/logic/` 中补充实现，再执行 `go run .`。
+
+## 前端
+
+`web/` 为 ZMONIT 一体化运维平台的 Vue 3 页面工程（全局总览、监控、告警、工单、巡检、CMDB、自动化、报表、审计、资源、员工自助、采集执行端）。
+
+```bash
+cd web
+npm install
+npm run dev    # http://127.0.0.1:5173
+```
+
+详见 [web/README.md](web/README.md)。当前前端使用本地 mock 数据，`/api` 已代理到本服务 `8888` 端口。
 
 ## 配置与安全
 
