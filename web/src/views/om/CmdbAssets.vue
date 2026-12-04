@@ -443,13 +443,12 @@ onMounted(async () => {
             <!-- 探针：按资产 IP 关联，数据来自 Go 采集网关（经 gRPC） -->
             <el-tab-pane :label="`探针（${drawer.probes.length}）`" name="probe">
               <ul class="rel">
-                <li v-for="p in drawer.probes" :key="p.probeId">
+                <li v-for="p in drawer.probes" :key="p.probeId" class="rel-probe">
                   <b>{{ p.probeId }}</b>
-                  <span>{{ p.hostname || '未上报主机名' }}</span>
                   <el-tag :type="p.status === 1 ? 'success' : 'info'" size="small" effect="light">
                     {{ p.status === 1 ? '在线' : '离线' }}
                   </el-tag>
-                  <small>心跳 {{ fmtTime(p.lastHeartbeatAt) }}</small>
+                  <small>{{ p.hostname || '未上报主机名' }} · 心跳 {{ fmtTime(p.lastHeartbeatAt) }}</small>
                 </li>
                 <li v-if="!drawer.probes.length" class="rel-empty">
                   {{ drawer.asset.ip ? '该资产未部署探针' : '该资产无 IP，不支持探针关联' }}
@@ -701,6 +700,21 @@ onMounted(async () => {
 .rel small {
   color: #9fadbf;
   font-size: 11px;
+}
+
+/* 探针行：标识与状态同行，主机名与心跳单独一行，避免窄抽屉里文字被挤断 */
+.rel li.rel-probe {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.rel-probe small {
+  flex-basis: 100%;
+}
+
+/* el-tag 渲染为 span，会命中 .rel span{flex:1} 被拉伸，这里复位 */
+.rel-probe :deep(.el-tag) {
+  flex: none;
 }
 
 .rel-empty {
