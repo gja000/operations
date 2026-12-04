@@ -1,0 +1,49 @@
+server:
+  port: ${SERVER_PORT:8081}
+  shutdown: graceful
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
+
+spring:
+  application:
+    name: zmonit-cmdb
+  # 敏感项一律环境变量注入，仓库内不出现明文口令（AGENTS-git G-17 / ASM-011 未定前用密钥注入）
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${MYSQL_DB:operations}?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:}
+    hikari:
+      maximum-pool-size: 10
+      connection-init-sql: "SET time_zone = '+00:00'"
+  cloud:
+    nacos:
+      discovery:
+        enabled: ${NACOS_ENABLED:false}
+        server-addr: ${NACOS_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:public}
+        register-enabled: ${NACOS_ENABLED:false}
+  jackson:
+    default-property-inclusion: non_null
+    time-zone: UTC
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+
+zmonit:
+  # P1 阶段：鉴权未实现（P8 落地 RBAC + 网关令牌），本地以网关头 X-User-Id 模拟登录用户；
+  # 该开关在生产环境必须为 false（届时由 APISIX 注入并经服务端二次校验权限码）。
+  security:
+    dev-header-auth: ${DEV_HEADER_AUTH:true}
+
+logging:
+  level:
+    root: INFO
+    io.zmonit: DEBUG

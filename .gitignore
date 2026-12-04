@@ -36,3 +36,8 @@ web/dist/
 web/.vite/
 web/npm-debug.log*
 .playwright-cli/
+
+# 后端 Java（server/）
+server/**/target/
+server/**/*.log
+server/**/logs/
