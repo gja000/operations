@@ -82,7 +82,13 @@ const routes = [
     component: () => import('@/layouts/CeLayout.vue'),
     meta: { portal: 'ce', requiresAuth: true },
     children: [
-      { path: '', redirect: '/ce/home' },
+      { path: '', redirect: '/ce/probes' },
+      {
+        path: 'probes',
+        name: 'ce-probes',
+        component: () => import('@/views/ce/ProbeList.vue'),
+        meta: { title: '探针台账' },
+      },
       {
         path: 'home',
         name: 'ce-home',

@@ -16,10 +16,16 @@ CredentialTTLSec: 3600       # 短期凭据有效期，到期必须重新注册
 OfflineScanIntervalSec: 15   # 离线扫描周期
 MaxPayloadBytes: 1048576     # 单次上报载荷上限，超出拒收
 
+# 探针查询服务分页保护（对内 gRPC）
+DefaultPageSize: 20          # 未指定时每页条数
+ProbeQueryMaxPageSize: 100   # 单页硬上限，超出按此截断
+
 # --- 探针注册白名单（引导用） ---
 # probeId -> sha256(pepper + probeKey) 的十六进制摘要。
 # 生产环境应由管理端写入 ce_probe 表，本段仅用于 P2 阶段把链路跑通。
-AuthorizedProbes: {}
+# 注意：此处只存摘要，pepper 与 probeKey 明文均由环境变量注入，不入库不入仓（G-17）。
+AuthorizedProbes:
+  probe-demo-0001: db5c52ccf6a310727c1fff8910a0feea2aba358b71e085bb8f273cd4255e975e
 
 # --- 注册发现 ---
 # 本阶段不接 Nacos：开发机处于 NAT 之后，注册上报内网 IP 对外不可达（ASM-012 待确认）。

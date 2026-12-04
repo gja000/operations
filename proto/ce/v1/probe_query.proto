@@ -1,0 +1,72 @@
+syntax = "proto3";
+
+package ce.v1;
+
+option go_package = "github.com/gja000/operations/api/ce/v1;cev1";
+option java_package = "io.zmonit.api.ce.v1";
+option java_multiple_files = true;
+option java_outer_classname = "ProbeQueryProto";
+
+// =============================================================================
+// 探针查询服务（对内）
+//
+// 用途：OM/CE 管理端读取探针台账。ce_probe 表属主为采集网关，
+// 因此 Java 侧不得直连数据库，只能经本服务 gRPC 获取（AGENTS.md §0.9 跨栈红线）。
+//
+// 依据：AGENTS.md §0.9（跨栈只允许 gRPC / RocketMQ）、§0.10（proto 单一真源、版本化、
+//       只增字段且编号不复用）；FR-CE-08 心跳与离线状态展示、FR-CE-07 注册信息展示。
+// 状态：**内部草案，待 ASM-002（接口清单与报文规范）确认后定稿**。
+// 部署：生产应将本服务与探针接入服务分端口暴露（探针对外、查询对内），
+//       当前开发期同端口注册，已在网关注释中标注。
+// =============================================================================
+
+// 探针台账视图。字段与 db/ddl/V1.1__ce_probe.sql 对齐。
+message ProbeView {
+  string probe_id = 1;              // 探针唯一标识
+  string hostname = 2;              // 主机名
+  string ip = 3;                    // 最近上报 IP
+  string os = 4;                    // 操作系统
+  string arch = 5;                  // CPU 架构
+  string agent_version = 6;         // 探针版本
+  string group_name = 7;            // 分组
+  map<string, string> tags = 8;     // 标签
+  int32 status = 9;                 // 0 离线 / 1 在线
+  int64 last_heartbeat_at = 10;     // 最近心跳（UTC 毫秒），从未心跳为 0
+  int64 registered_at = 11;         // 首次注册（UTC 毫秒）
+  int64 offline_notified_at = 12;   // 本次离线已告警时间（UTC 毫秒），0 表示未告警
+}
+
+message ListProbesRequest {
+  int64 page_no = 1;                // 从 1 开始
+  int64 page_size = 2;              // 服务端上限保护的每页条数
+  string group_name = 3;            // 分组筛选，空表示不限
+  int32 status = 4;                 // 状态筛选：-1 全部 / 0 离线 / 1 在线
+  string keyword = 5;               // 关键字：probe_id / hostname / ip 模糊匹配
+}
+
+message ListProbesResponse {
+  int64 total = 1;
+  int64 page_no = 2;
+  int64 page_size = 3;
+  repeated ProbeView list = 4;
+}
+
+message GetProbeRequest {
+  string probe_id = 1;
+}
+
+message ProbeStatsRequest {
+  string group_name = 1;            // 空表示全部
+}
+
+message ProbeStatsResponse {
+  int64 total = 1;
+  int64 online = 2;
+  int64 offline = 3;
+}
+
+service ProbeQuery {
+  rpc ListProbes(ListProbesRequest) returns (ListProbesResponse);
+  rpc GetProbe(GetProbeRequest) returns (ProbeView);
+  rpc Stats(ProbeStatsRequest) returns (ProbeStatsResponse);
+}

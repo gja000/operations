@@ -23,6 +23,10 @@ type Config struct {
 	OfflineScanIntervalSec int `json:",default=15"`   // 离线扫描周期
 	MaxPayloadBytes       int `json:",default=1048576"` // 单次载荷上限
 
+	// 查询服务分页保护：避免前端传入超大 pageSize 打满数据库
+	DefaultPageSize       int `json:",default=20"`
+	ProbeQueryMaxPageSize int `json:",default=100"`
+
 	// 引导用注册白名单：probeId -> 密钥哈希
 	AuthorizedProbes map[string]string `json:",optional"`
 }

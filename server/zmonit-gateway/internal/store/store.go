@@ -13,7 +13,7 @@ import (
 	"errors"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	"github.com/go-sql-driver/mysql"
 )
 
 var (
@@ -57,16 +57,20 @@ func (s *Store) Ping(ctx context.Context) error {
 	return s.db.PingContext(ctx)
 }
 
-// isDuplicate 判定是否为唯一键冲突（MySQL 1062）
+// isDuplicate 判定是否为唯一键冲突（MySQL 1062）。
+//
+// 坑：go-sql-driver/mysql 的 *mysql.MySQLError 只有 Number 字段、没有 Number() 方法，
+// 用接口匹配会永远不命中，导致幂等冲突被当成系统异常抛出。
 func isDuplicate(err error) bool {
 	if err == nil {
 		return false
 	}
-	type mysqlErr interface{ Number() uint16 }
-	const errDupEntry uint16 = 1062
-	var me mysqlErr
+	var me *mysql.MySQLError
 	if errors.As(err, &me) {
-		return me.Number() == errDupEntry
+		return me.Number == errMySQLDuplicateEntry
 	}
 	return false
 }
+
+// errMySQLDuplicateEntry MySQL 唯一键冲突错误码
+const errMySQLDuplicateEntry = 1062

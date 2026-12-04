@@ -47,6 +47,11 @@ zmonit:
       ttl-seconds: ${SESSION_TTL_SECONDS:28800}          # 会话有效期，默认 8 小时
       login-max-failures: ${LOGIN_MAX_FAILURES:5}        # 窗口内允许的失败次数
       login-window-seconds: ${LOGIN_WINDOW_SECONDS:600}  # 失败计数窗口
+  # 采集网关（Go / go-zero）：跨栈只允许 gRPC，禁止直连其 ce_* 表
+  ce:
+    gateway-addr: ${CE_GATEWAY_ADDR:127.0.0.1:9090}      # 网关 gRPC 地址
+    timeout-ms: ${CE_TIMEOUT_MS:3000}                    # 单次调用 deadline
+    plaintext: ${CE_GRPC_PLAINTEXT:true}                 # 仅本地开发为 true，生产必须 mTLS
 
 logging:
   level:

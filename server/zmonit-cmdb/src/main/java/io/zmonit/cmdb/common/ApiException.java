@@ -36,6 +36,14 @@ public class ApiException extends RuntimeException {
         return new ApiException(HttpStatus.CONFLICT, 40901, message);
     }
 
+    /**
+     * 依赖失败：下游服务不可用或超时（AGENTS.md §0.11 ⑦ 内部错误分层）。
+     * 用于跨栈 gRPC 调用失败，避免把下游异常直接暴露成系统异常。
+     */
+    public static ApiException dependencyFailure(String message) {
+        return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, 50301, message);
+    }
+
     public HttpStatus getStatus() {
         return status;
     }

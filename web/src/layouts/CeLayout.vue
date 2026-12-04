@@ -25,6 +25,10 @@ async function onLogout() {
         <span class="led"></span>
         <span class="word">ZMONIT</span>
         <span class="end">采集执行端</span>
+        <nav class="nav">
+          <router-link to="/ce/probes" class="nav-link">探针台账</router-link>
+          <router-link to="/ce/home" class="nav-link">采集概览</router-link>
+        </nav>
       </div>
       <div class="right">
         <span class="who">{{ user?.displayName || user?.username }}</span>
@@ -82,6 +86,30 @@ async function onLogout() {
   border-left: 1px solid #1a242f;
   font-size: 12px;
   color: #5c7182;
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 14px;
+}
+
+.nav-link {
+  padding: 4px 10px;
+  font-size: 12.5px;
+  color: #7d8fa0;
+  text-decoration: none;
+  border-radius: 5px;
+}
+
+.nav-link:hover {
+  color: #cfe0ee;
+}
+
+.nav-link.router-link-active {
+  color: #34d399;
+  background: rgba(52, 211, 153, 0.1);
 }
 
 .right {

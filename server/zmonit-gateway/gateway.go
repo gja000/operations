@@ -47,9 +47,14 @@ func main() {
 	defer func() { _ = st.Close() }()
 
 	gateway := logic.NewGateway(c, st)
+	probeQuery := logic.NewProbeQuery(c, st)
 
 	srv := zrpc.MustNewServer(c.RpcServerConf, func(grpcServer *grpc.Server) {
+		// 探针接入服务（对外，mTLS）
 		cev1.RegisterAgentGatewayServer(grpcServer, server.NewAgentGatewayServer(gateway))
+		// 探针对内查询服务（供 OM/CE 管理端经 gRPC 读取，Java 侧不直连 ce_probe）
+		// 生产应拆分为独立端口并只在内网暴露，当前开发期同端口注册。
+		cev1.RegisterProbeQueryServer(grpcServer, server.NewProbeQueryServer(probeQuery))
 	})
 	defer srv.Stop()
 
