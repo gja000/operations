@@ -18,9 +18,27 @@
 ├── operations.api                     # API 定义文件
 ├── operations.go                      # 入口 main（goctl 生成）
 ├── web/                               # 前端（Vue 3 + Vite，ZMONIT 运维平台页面）
+├── docs/agents/                       # 角色化协作规范（门禁 / 测试 / 验收）
+├── skills/                            # 项目技能（dev-guard 业务专项、acceptance-check 验收检查）
+├── AGENTS.md                          # Agent 总入口：项目基线、铁律 IR、假设 ASM、技术栈 DEC
 ├── go.mod
 └── go.sum
 ```
+
+## Agent 协作约定
+
+本项目按 AGENTS.md 标准组织：根目录 `AGENTS.md` 为唯一入口（项目事实基线、铁律 IR-01~12、假设登记、技术栈基线、开发 Agent 七要素），按环节细化的长文放在 `docs/agents/`，可被工具自动加载的技能放在 `skills/`。
+
+| 文件 | 环节 |
+| --- | --- |
+| `AGENTS.md` | 总入口，任何编码动作前必读 |
+| `docs/agents/AGENTS-git.md` | 提交与合并门禁（G-01~G-20、STK-01~11） |
+| `docs/agents/AGENTS-test.md` | 测试（TC-CORE-01~30、TC-STK-01~28、CL-01~09） |
+| `docs/agents/AGENTS-acceptance.md` | 验收（五阶段、CHK-STK-01~13、证据清单） |
+| `skills/zmonit-dev-guard/SKILL.md` | 业务专项技能：开发期约束检查，命中关键词自动加载 |
+| `skills/zmonit-acceptance-check/SKILL.md` | 验收检查技能：验收判定，命中关键词自动加载 |
+
+技能启用方式（复制或软链到 `.codebuddy/skills/`、`.claude/skills/` 等）见 [skills/README.md](skills/README.md)。
 
 ## 前置依赖
 
