@@ -43,11 +43,13 @@ func (q *ProbeQuery) ListProbes(ctx context.Context, req *cev1.ListProbesRequest
 	}
 
 	filter := store.ProbeFilter{
-		GroupName: req.GetGroupName(),
-		Status:    req.GetStatus(),
-		Keyword:   req.GetKeyword(),
-		PageNo:    pageNo,
-		PageSize:  pageSize,
+		GroupName:       req.GetGroupName(),
+		Status:          req.GetStatus(),
+		Keyword:         req.GetKeyword(),
+		PageNo:          pageNo,
+		PageSize:        pageSize,
+		ScopeRestricted: req.GetScopeRestricted(),
+		ScopeIPs:        req.GetScopeIps(),
 	}
 
 	total, err := q.st.CountProbes(ctx, filter)
@@ -90,7 +92,14 @@ func (q *ProbeQuery) GetProbe(ctx context.Context, req *cev1.GetProbeRequest) (*
 
 // Stats 在线/离线统计，用于管理端概览卡片
 func (q *ProbeQuery) Stats(ctx context.Context, req *cev1.ProbeStatsRequest) (*cev1.ProbeStatsResponse, error) {
-	total, online, offline, err := q.st.ProbeStats(ctx, req.GetGroupName())
+	// Status 显式置 -1（不限），否则零值会被当作"仅离线"，与列表口径不一致。
+	filter := store.ProbeFilter{
+		GroupName:       req.GetGroupName(),
+		Status:          -1,
+		ScopeRestricted: req.GetScopeRestricted(),
+		ScopeIPs:        req.GetScopeIps(),
+	}
+	total, online, offline, err := q.st.ProbeStats(ctx, filter)
 	if err != nil {
 		logx.WithContext(ctx).Errorf("探针统计失败 err=%v", err)
 		return nil, status.Error(codes.Internal, "统计探针失败")

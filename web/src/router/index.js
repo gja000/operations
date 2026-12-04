@@ -45,6 +45,13 @@ const routes = [
         component: () => import('@/views/om/CmdbAssets.vue'),
         meta: { title: '资产 CMDB', permission: 'cmdb:view' },
       },
+      {
+        // 探针是资产上的采集 Agent，归资产域；权限码与资产一致，细分待 P8
+        path: 'probes',
+        name: 'om-probes',
+        component: () => import('@/views/om/OmProbes.vue'),
+        meta: { title: '探针台账', permission: 'cmdb:view' },
+      },
     ],
   },
 

@@ -10,6 +10,7 @@ import {
   fetchRelations,
   updateAsset,
 } from '@/api/cmdb'
+import { fetchProbesByIp } from '@/api/probe'
 import { getUser, hasPermission } from '@/api/session'
 
 const user = getUser('om')
@@ -108,7 +109,15 @@ function onSizeChange(size) {
 }
 
 /* ---------------- 详情与依赖 ---------------- */
-const drawer = reactive({ open: false, loading: false, asset: null, forward: [], reverse: [], tab: 'forward' })
+const drawer = reactive({
+  open: false,
+  loading: false,
+  asset: null,
+  forward: [],
+  reverse: [],
+  probes: [],
+  tab: 'forward',
+})
 
 async function openDetail(row) {
   drawer.open = true
@@ -116,15 +125,23 @@ async function openDetail(row) {
   drawer.asset = null
   drawer.forward = []
   drawer.reverse = []
+  drawer.probes = []
+  drawer.tab = 'forward'
   try {
-    const [asset, forward, reverse] = await Promise.all([
+    // 探针按资产 IP 关联：无 IP 的资产（如应用）不会有探针，直接跳过请求
+    const probeTask = row.ip
+      ? fetchProbesByIp(row.ip, 'om').catch(() => [])
+      : Promise.resolve([])
+    const [asset, forward, reverse, probes] = await Promise.all([
       fetchAsset(row.ciNo, 'om'),
       fetchRelations(row.ciNo, 'forward', 'om'),
       fetchRelations(row.ciNo, 'reverse', 'om'),
+      probeTask,
     ])
     drawer.asset = asset
     drawer.forward = forward || []
     drawer.reverse = reverse || []
+    drawer.probes = probes || []
   } catch (e) {
     ElMessage.error(e?.response?.data?.message || '详情加载失败')
     drawer.open = false
@@ -245,6 +262,12 @@ async function remove(asset) {
   } catch {
     // 错误已由拦截器提示
   }
+}
+
+/** ISO-8601 → 本地可读时间；后端统一返回 UTC，界面只做展示 */
+function fmtTime(value) {
+  if (!value) return '—'
+  return value.replace('T', ' ').replace('Z', '').slice(0, 19)
 }
 
 onMounted(async () => {
@@ -414,6 +437,23 @@ onMounted(async () => {
                   <small>{{ r.relationType }}</small>
                 </li>
                 <li v-if="!drawer.reverse.length" class="rel-empty">无上游依赖</li>
+              </ul>
+            </el-tab-pane>
+
+            <!-- 探针：按资产 IP 关联，数据来自 Go 采集网关（经 gRPC） -->
+            <el-tab-pane :label="`探针（${drawer.probes.length}）`" name="probe">
+              <ul class="rel">
+                <li v-for="p in drawer.probes" :key="p.probeId">
+                  <b>{{ p.probeId }}</b>
+                  <span>{{ p.hostname || '未上报主机名' }}</span>
+                  <el-tag :type="p.status === 1 ? 'success' : 'info'" size="small" effect="light">
+                    {{ p.status === 1 ? '在线' : '离线' }}
+                  </el-tag>
+                  <small>心跳 {{ fmtTime(p.lastHeartbeatAt) }}</small>
+                </li>
+                <li v-if="!drawer.probes.length" class="rel-empty">
+                  {{ drawer.asset.ip ? '该资产未部署探针' : '该资产无 IP，不支持探针关联' }}
+                </li>
               </ul>
             </el-tab-pane>
           </el-tabs>

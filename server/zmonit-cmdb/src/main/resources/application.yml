@@ -47,6 +47,10 @@ zmonit:
       ttl-seconds: ${SESSION_TTL_SECONDS:28800}          # 会话有效期，默认 8 小时
       login-max-failures: ${LOGIN_MAX_FAILURES:5}        # 窗口内允许的失败次数
       login-window-seconds: ${LOGIN_WINDOW_SECONDS:600}  # 失败计数窗口
+  cmdb:
+    # 探针台账按数据范围过滤时，允许换算的最大资产 IP 数量（IR-10）。
+    # 超过该值显式报错而非静默截断/放行；资产规模扩大后应改为探针注册回写 ci_no。
+    probe-scope-max-ips: ${PROBE_SCOPE_MAX_IPS:2000}
   # 采集网关（Go / go-zero）：跨栈只允许 gRPC，禁止直连其 ce_* 表
   ce:
     gateway-addr: ${CE_GATEWAY_ADDR:127.0.0.1:9090}      # 网关 gRPC 地址

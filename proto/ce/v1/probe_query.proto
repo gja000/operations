@@ -42,6 +42,13 @@ message ListProbesRequest {
   string group_name = 3;            // 分组筛选，空表示不限
   int32 status = 4;                 // 状态筛选：-1 全部 / 0 离线 / 1 在线
   string keyword = 5;               // 关键字：probe_id / hostname / ip 模糊匹配
+
+  // --- 数据可见范围（IR-10：角色权限 + 数据范围双条件） ---
+  // ce_probe 不带组织归属，探针所属资产由 CMDB(cmdb_ci.dept_id/biz_id/idc_id) 决定。
+  // 调用方（Java 聚合层）按已授权的资产范围换算出可见 IP 白名单后下推，
+  // 由本服务在 SQL 层过滤，避免"先分页后过滤"导致 total 失真。
+  bool scope_restricted = 6;        // true = 按 scope_ips 限定；false = 不限（超管/全量授权）
+  repeated string scope_ips = 7;    // 可见资产 IP 白名单；scope_restricted=true 且为空表示无可见数据
 }
 
 message ListProbesResponse {
@@ -57,6 +64,10 @@ message GetProbeRequest {
 
 message ProbeStatsRequest {
   string group_name = 1;            // 空表示全部
+
+  // 与 ListProbesRequest 同口径的数据范围条件，保证卡片与列表一致（IR-10）
+  bool scope_restricted = 2;        // true = 按 scope_ips 限定
+  repeated string scope_ips = 3;    // 可见资产 IP 白名单
 }
 
 message ProbeStatsResponse {

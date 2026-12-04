@@ -15,6 +15,11 @@ type ProbeFilter struct {
 	Keyword   string
 	PageNo    int64
 	PageSize  int64
+
+	// 数据可见范围：ce_probe 本身不带组织归属，可见性由所属资产（cmdb_ci）决定，
+	// 由调用方换算成 IP 白名单后下推（IR-10）。ScopeRestricted=false 表示不限。
+	ScopeRestricted bool
+	ScopeIPs        []string
 }
 
 // ProbeRow 探针台账视图（只读）
@@ -37,6 +42,18 @@ type ProbeRow struct {
 func buildProbeWhere(f ProbeFilter) (string, []any) {
 	var conds []string
 	var args []any
+
+	// 数据范围先于其它条件：受限且白名单为空时必须返回空集，禁止退化为"不过滤"（IR-10）。
+	if f.ScopeRestricted {
+		if len(f.ScopeIPs) == 0 {
+			conds = append(conds, "1 = 0")
+		} else {
+			conds = append(conds, "ip IN ("+probePlaceholders(len(f.ScopeIPs))+")")
+			for _, ip := range f.ScopeIPs {
+				args = append(args, ip)
+			}
+		}
+	}
 
 	if f.GroupName != "" {
 		conds = append(conds, "group_name = ?")
@@ -62,6 +79,11 @@ func buildProbeWhere(f ProbeFilter) (string, []any) {
 func escapeLike(s string) string {
 	r := strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_")
 	return r.Replace(s)
+}
+
+// probePlaceholders 生成 n 个占位符，仅用于占位符文本，值始终走参数绑定。
+func probePlaceholders(n int) string {
+	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
 }
 
 // CountProbes 符合条件的总数
@@ -151,14 +173,11 @@ func (s *Store) GetProbeRow(ctx context.Context, probeID string) (*ProbeRow, err
 	return &r, nil
 }
 
-// ProbeStats 在线/离线统计
-func (s *Store) ProbeStats(ctx context.Context, groupName string) (total, online, offline int64, err error) {
-	where := ""
-	var args []any
-	if groupName != "" {
-		where = " WHERE group_name = ?"
-		args = append(args, groupName)
-	}
+// ProbeStats 在线/离线统计。
+// 与 ListProbes 共用同一条件构造函数，保证统计卡片与列表口径一致（IR-10）。
+// 调用方须将 Status 置为 -1，避免零值被当作"仅离线"。
+func (s *Store) ProbeStats(ctx context.Context, f ProbeFilter) (total, online, offline int64, err error) {
+	where, args := buildProbeWhere(f)
 	query := "SELECT COUNT(*), SUM(CASE WHEN status = 1 THEN 1 ELSE 0 END)," +
 		" SUM(CASE WHEN status = 0 THEN 1 ELSE 0 END) FROM ce_probe" + where
 

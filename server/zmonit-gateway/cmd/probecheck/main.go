@@ -28,6 +28,10 @@ func main() {
 	probeSuffix := flag.String("probe", "demo-0001", "探针标识后缀，最终为 probe-<后缀>")
 	probeKey := flag.String("key", "", "探针密钥明文（必填）")
 	rounds := flag.Int("rounds", 2, "心跳轮次")
+	// 与 CMDB 台账关联用：OM 端按资产 IP 查该资产上的探针，
+	// 因此演示时应填台账里真实存在的 HOST 类资产 IP（如 10.20.3.11）。
+	ip := flag.String("ip", "127.0.0.1", "探针上报的本机 IP，建议与 cmdb_ci.ip 一致")
+	hostname := flag.String("hostname", "demo-host-01", "主机名")
 	flag.Parse()
 
 	if *probeKey == "" {
@@ -52,8 +56,8 @@ func main() {
 	reg, err := client.Register(ctx, &cev1.RegisterRequest{
 		ProbeId:      probeID,
 		ProbeKey:     *probeKey,
-		Hostname:     "demo-host-01",
-		Ip:           "127.0.0.1",
+		Hostname:     *hostname,
+		Ip:           *ip,
 		Os:           "windows",
 		Arch:         "amd64",
 		AgentVersion: "0.1.0",

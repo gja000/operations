@@ -155,14 +155,20 @@ func (x *ProbeView) GetOfflineNotifiedAt() int64 {
 }
 
 type ListProbesRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	PageNo        int64                  `protobuf:"varint,1,opt,name=page_no,json=pageNo,proto3" json:"page_no,omitempty"`         // 从 1 开始
-	PageSize      int64                  `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`   // 服务端上限保护的每页条数
-	GroupName     string                 `protobuf:"bytes,3,opt,name=group_name,json=groupName,proto3" json:"group_name,omitempty"` // 分组筛选，空表示不限
-	Status        int32                  `protobuf:"varint,4,opt,name=status,proto3" json:"status,omitempty"`                       // 状态筛选：-1 全部 / 0 离线 / 1 在线
-	Keyword       string                 `protobuf:"bytes,5,opt,name=keyword,proto3" json:"keyword,omitempty"`                      // 关键字：probe_id / hostname / ip 模糊匹配
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	PageNo    int64                  `protobuf:"varint,1,opt,name=page_no,json=pageNo,proto3" json:"page_no,omitempty"`         // 从 1 开始
+	PageSize  int64                  `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`   // 服务端上限保护的每页条数
+	GroupName string                 `protobuf:"bytes,3,opt,name=group_name,json=groupName,proto3" json:"group_name,omitempty"` // 分组筛选，空表示不限
+	Status    int32                  `protobuf:"varint,4,opt,name=status,proto3" json:"status,omitempty"`                       // 状态筛选：-1 全部 / 0 离线 / 1 在线
+	Keyword   string                 `protobuf:"bytes,5,opt,name=keyword,proto3" json:"keyword,omitempty"`                      // 关键字：probe_id / hostname / ip 模糊匹配
+	// --- 数据可见范围（IR-10：角色权限 + 数据范围双条件） ---
+	// ce_probe 不带组织归属，探针所属资产由 CMDB(cmdb_ci.dept_id/biz_id/idc_id) 决定。
+	// 调用方（Java 聚合层）按已授权的资产范围换算出可见 IP 白名单后下推，
+	// 由本服务在 SQL 层过滤，避免"先分页后过滤"导致 total 失真。
+	ScopeRestricted bool     `protobuf:"varint,6,opt,name=scope_restricted,json=scopeRestricted,proto3" json:"scope_restricted,omitempty"` // true = 按 scope_ips 限定；false = 不限（超管/全量授权）
+	ScopeIps        []string `protobuf:"bytes,7,rep,name=scope_ips,json=scopeIps,proto3" json:"scope_ips,omitempty"`                       // 可见资产 IP 白名单；scope_restricted=true 且为空表示无可见数据
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ListProbesRequest) Reset() {
@@ -228,6 +234,20 @@ func (x *ListProbesRequest) GetKeyword() string {
 		return x.Keyword
 	}
 	return ""
+}
+
+func (x *ListProbesRequest) GetScopeRestricted() bool {
+	if x != nil {
+		return x.ScopeRestricted
+	}
+	return false
+}
+
+func (x *ListProbesRequest) GetScopeIps() []string {
+	if x != nil {
+		return x.ScopeIps
+	}
+	return nil
 }
 
 type ListProbesResponse struct {
@@ -343,10 +363,13 @@ func (x *GetProbeRequest) GetProbeId() string {
 }
 
 type ProbeStatsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	GroupName     string                 `protobuf:"bytes,1,opt,name=group_name,json=groupName,proto3" json:"group_name,omitempty"` // 空表示全部
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	GroupName string                 `protobuf:"bytes,1,opt,name=group_name,json=groupName,proto3" json:"group_name,omitempty"` // 空表示全部
+	// 与 ListProbesRequest 同口径的数据范围条件，保证卡片与列表一致（IR-10）
+	ScopeRestricted bool     `protobuf:"varint,2,opt,name=scope_restricted,json=scopeRestricted,proto3" json:"scope_restricted,omitempty"` // true = 按 scope_ips 限定
+	ScopeIps        []string `protobuf:"bytes,3,rep,name=scope_ips,json=scopeIps,proto3" json:"scope_ips,omitempty"`                       // 可见资产 IP 白名单
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ProbeStatsRequest) Reset() {
@@ -384,6 +407,20 @@ func (x *ProbeStatsRequest) GetGroupName() string {
 		return x.GroupName
 	}
 	return ""
+}
+
+func (x *ProbeStatsRequest) GetScopeRestricted() bool {
+	if x != nil {
+		return x.ScopeRestricted
+	}
+	return false
+}
+
+func (x *ProbeStatsRequest) GetScopeIps() []string {
+	if x != nil {
+		return x.ScopeIps
+	}
+	return nil
 }
 
 type ProbeStatsResponse struct {
@@ -468,24 +505,28 @@ const file_proto_ce_v1_probe_query_proto_rawDesc = "" +
 	"\x13offline_notified_at\x18\f \x01(\x03R\x11offlineNotifiedAt\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x9a\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe2\x01\n" +
 	"\x11ListProbesRequest\x12\x17\n" +
 	"\apage_no\x18\x01 \x01(\x03R\x06pageNo\x12\x1b\n" +
 	"\tpage_size\x18\x02 \x01(\x03R\bpageSize\x12\x1d\n" +
 	"\n" +
 	"group_name\x18\x03 \x01(\tR\tgroupName\x12\x16\n" +
 	"\x06status\x18\x04 \x01(\x05R\x06status\x12\x18\n" +
-	"\akeyword\x18\x05 \x01(\tR\akeyword\"\x86\x01\n" +
+	"\akeyword\x18\x05 \x01(\tR\akeyword\x12)\n" +
+	"\x10scope_restricted\x18\x06 \x01(\bR\x0fscopeRestricted\x12\x1b\n" +
+	"\tscope_ips\x18\a \x03(\tR\bscopeIps\"\x86\x01\n" +
 	"\x12ListProbesResponse\x12\x14\n" +
 	"\x05total\x18\x01 \x01(\x03R\x05total\x12\x17\n" +
 	"\apage_no\x18\x02 \x01(\x03R\x06pageNo\x12\x1b\n" +
 	"\tpage_size\x18\x03 \x01(\x03R\bpageSize\x12$\n" +
 	"\x04list\x18\x04 \x03(\v2\x10.ce.v1.ProbeViewR\x04list\",\n" +
 	"\x0fGetProbeRequest\x12\x19\n" +
-	"\bprobe_id\x18\x01 \x01(\tR\aprobeId\"2\n" +
+	"\bprobe_id\x18\x01 \x01(\tR\aprobeId\"z\n" +
 	"\x11ProbeStatsRequest\x12\x1d\n" +
 	"\n" +
-	"group_name\x18\x01 \x01(\tR\tgroupName\"\\\n" +
+	"group_name\x18\x01 \x01(\tR\tgroupName\x12)\n" +
+	"\x10scope_restricted\x18\x02 \x01(\bR\x0fscopeRestricted\x12\x1b\n" +
+	"\tscope_ips\x18\x03 \x03(\tR\bscopeIps\"\\\n" +
 	"\x12ProbeStatsResponse\x12\x14\n" +
 	"\x05total\x18\x01 \x01(\x03R\x05total\x12\x16\n" +
 	"\x06online\x18\x02 \x01(\x03R\x06online\x12\x18\n" +
@@ -495,7 +536,8 @@ const file_proto_ce_v1_probe_query_proto_rawDesc = "" +
 	"\n" +
 	"ListProbes\x12\x18.ce.v1.ListProbesRequest\x1a\x19.ce.v1.ListProbesResponse\x124\n" +
 	"\bGetProbe\x12\x16.ce.v1.GetProbeRequest\x1a\x10.ce.v1.ProbeView\x12<\n" +
-	"\x05Stats\x12\x18.ce.v1.ProbeStatsRequest\x1a\x19.ce.v1.ProbeStatsResponseB-Z+github.com/gja000/operations/api/ce/v1;cev1b\x06proto3"
+	"\x05Stats\x12\x18.ce.v1.ProbeStatsRequest\x1a\x19.ce.v1.ProbeStatsResponseBU\n" +
+	"\x13io.zmonit.api.ce.v1B\x0fProbeQueryProtoP\x01Z+github.com/gja000/operations/api/ce/v1;cev1b\x06proto3"
 
 var (
 	file_proto_ce_v1_probe_query_proto_rawDescOnce sync.Once

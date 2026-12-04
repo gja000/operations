@@ -135,3 +135,35 @@
 - 失败处理：无
 - 完成标准达成：FR 行为点（范围外）/ IR 自检（是）/ 假设已登记（是，修复原缺失）/ 参数可配置（不适用）/ 自测（不适用）/ 变更说明完整（是）/ 无需求外能力（是）
 - 遗留：①收敛方向为「服务部署至服务器侧 + 注册 `127.0.0.1:8848`」，需先明确部署形态（ASM-001）与服务器访问方式；②服务器 `3306`/`6379` 对公网开放，与 STK-05「后端不得直接对外暴露端口」相悖，属基础设施侧高危项，须由基础设施负责人收敛，开发侧无权处置；③`ephemeral=true` 下服务重启即摘除，部署落地前不宜承诺服务常驻可见
+
+---
+
+### [INV-DEV-20261204-05] OM 端探针并入资产域 + 探针台账数据范围双条件落地（FR-CE-07/08、FR-OM-18）
+
+- 触发场景：七要素之二①实现 FR / ③改造核心链路（数据访问边界）
+- 目标 FR：FR-CE-07（注册信息展示）、FR-CE-08（心跳与离线状态展示）、FR-OM-18（资产台账）
+- 需求依据：§6.1 探针管理；§5.2 采集链路；§4 角色与权限（数据范围）；§8.3 传输安全
+- 输入完整性：FR 编号（是）/ 章节（是）/ 端与模块（OM·资产 CMDB + 探针台账；CE·探针台账）/ 代码落点（proto、`zmonit-gateway`、`zmonit-cmdb`、`web`）/ 假设编号（ASM-014 新增）
+- 假设变动：**新增 ASM-014**（探针与资产的归属关联键，状态「待确认」）；沿用 ASM-013（探针查询权限码暂复用 `cmdb:view`）
+- 影响面：端 OM/CE；模块 资产 CMDB、探针台账；数据实体 `ce_probe`（只读经 gRPC）、`cmdb_ci`（只读 IP 换算）；下游链路 P4 告警的资产归属口径
+- 修复的缺陷：上一轮 `/api/v1/ce/probes` 只校验 `cmdb:view` 未校验数据范围，属 **IR-10 越权缺陷**；本轮补齐双条件
+- 执行步骤摘要：
+  1. 锚定：探针可见性应等于"探针所在资产的可见性"，而 `ce_probe` 无归属字段
+  2. 边界：`ce_probe` 属主为 Go 网关，Java 禁直连（§0.9）⇒ 只能把 CMDB 授权范围换算为 IP 白名单，经 gRPC 下推
+  3. 契约：`ListProbesRequest` 增 `scope_restricted`(6)/`scope_ips`(7)，`ProbeStatsRequest` 增 (2)/(3)，只增字段不复用编号（§0.10）
+  4. Go：`ProbeFilter.ScopeRestricted/ScopeIPs`；`buildProbeWhere` 在受限且白名单为空时置 `1 = 0`（禁止退化为不过滤）；`ProbeStats` 改为复用同一条件构造函数，统计与列表口径统一
+  5. Java：新增 `ProbeScopeService`（范围换算 + 2000 台上限显式报错）、`ProbeService`（权限/范围/分页三统一）、`OmProbeController`（`/api/v1/cmdb/probes*`）；`ProbeController` 改为复用同一业务层；`ProbeService.list` 增加后置过滤兜底（网关未升级时不泄露越权数据）
+  6. 前端：新增 `/om/probes` 探针台账页；资产详情抽屉新增「探针」页签（按 IP 关联，展示在线状态与最近心跳）；菜单按权限码显示
+- 技术栈核对：Go（go-zero，数据属主）→ gRPC → Java（Spring Cloud，聚合）；前端 Vue3 + Element Plus；无新增组件，`grpc-*`/`protobuf-java` 属 DEC-001 落地件
+- 自测覆盖：
+  - Go 单测 `internal/store/probe_query_test.go`：不受限/受限空集/受限 IN 参数化/条件 AND 组合/字面值不入 SQL/占位符生成，全部 PASS；`go vet` 无告警
+  - Go 编译：`go build ./...` 通过
+  - Java：`mvn -o compile` 通过
+  - 前端：`npm run build` 通过；IDE 诊断 0
+  - **未完成**：端到端联调（需重启 Go 网关与 Java 服务，`MYSQL_PASSWORD`/`PROBE_KEY_PEPPER` 未持久化于环境变量，本轮无凭据无法重启）
+- 铁律自检：IR-01~12 通过 12/12。重点：IR-10 由"只校验角色"修正为"角色 + 数据范围双条件"，并在网关未升级场景加后置过滤兜底；IR-12 跨端改动已完成影响评估（见下）
+- 发布顺序约束：**必须先升级 Go 网关再升级 Java**。反向顺序下旧网关会忽略 `scope_*` 字段返回全量，列表虽有后置过滤兜底，但 `stats` 卡片会偏大
+- 产出：`proto/ce/v1/probe_query.proto`、`api/ce/v1/probe_query.pb.go`、`server/zmonit-gateway/internal/store/probe_query.go`、`.../internal/logic/probe_query.go`、`.../internal/store/probe_query_test.go`、`server/zmonit-gateway/cmd/probecheck/main.go`、`server/zmonit-cmdb/.../ce/ProbeScopeService.java`、`.../service/ProbeService.java`、`.../api/OmProbeController.java`、`.../api/ProbeController.java`、`.../repo/AssetRepository.java`、`src/main/resources/application.yml`、`web/src/api/probe.js`、`web/src/views/om/OmProbes.vue`、`web/src/views/om/CmdbAssets.vue`、`web/src/router/index.js`、`web/src/layouts/OmLayout.vue`、`docs/assumptions.md`、`AGENTS.md`
+- 失败处理：无（首轮 Go 单测因 `any` 与 `int` 比较失败，已改为类型断言后通过）
+- 完成标准达成：FR 行为点（是）/ IR 自检（是）/ 假设已登记（是，ASM-014）/ 参数可配置（是，`probe-scope-max-ips`、分页上限原已配置化）/ 自测（单测+编译完成，联调未完成）/ 变更说明（是）/ 无需求外能力（是）
+- 遗留：①端到端联调待补（见自测未完成项）；②探针与资产靠 IP 关联，DHCP 变更或台账未登记的资产上探针会对普通用户不可见；③单账号可见资产 >2000 台时台账不可用，需按 ASM-014 结论改为 ci_no 关联；④探针查询权限码仍复用 `cmdb:view`，P8 细分

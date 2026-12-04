@@ -51,13 +51,22 @@ public class ProbeQueryClient {
     public record ProbeStats(long total, long online, long offline) {
     }
 
-    public ProbePage list(long pageNo, long pageSize, String groupName, int status, String keyword) {
+    /**
+     * 分页查询探针台账。
+     *
+     * @param scopeRestricted 是否按数据范围限定；true 时网关侧强制按 scopeIps 过滤（IR-10）
+     * @param scopeIps        可见资产 IP 白名单；scopeRestricted=true 且为空时返回空集
+     */
+    public ProbePage list(long pageNo, long pageSize, String groupName, int status, String keyword,
+                          boolean scopeRestricted, List<String> scopeIps) {
         ListProbesRequest request = ListProbesRequest.newBuilder()
                 .setPageNo(pageNo)
                 .setPageSize(pageSize)
                 .setGroupName(groupName == null ? "" : groupName)
                 .setStatus(status)
                 .setKeyword(keyword == null ? "" : keyword)
+                .setScopeRestricted(scopeRestricted)
+                .addAllScopeIps(scopeIps == null ? List.of() : scopeIps)
                 .build();
         try {
             ListProbesResponse response = stub.withDeadlineAfter(timeoutMs, TimeUnit.MILLISECONDS).listProbes(request);
@@ -78,11 +87,14 @@ public class ProbeQueryClient {
         }
     }
 
-    public ProbeStats stats(String groupName) {
+    /** 在线/离线统计；范围条件与 {@link #list} 同口径，避免卡片与列表不一致 */
+    public ProbeStats stats(String groupName, boolean scopeRestricted, List<String> scopeIps) {
         try {
             ProbeStatsResponse response = stub.withDeadlineAfter(timeoutMs, TimeUnit.MILLISECONDS)
                     .stats(ProbeStatsRequest.newBuilder()
                             .setGroupName(groupName == null ? "" : groupName)
+                            .setScopeRestricted(scopeRestricted)
+                            .addAllScopeIps(scopeIps == null ? List.of() : scopeIps)
                             .build());
             return new ProbeStats(response.getTotal(), response.getOnline(), response.getOffline());
         } catch (StatusRuntimeException e) {

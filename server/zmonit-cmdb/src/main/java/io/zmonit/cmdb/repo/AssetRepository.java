@@ -241,27 +241,58 @@ public class AssetRepository {
         }
 
         if (!user.superAdmin()) {
-            List<String> parts = new ArrayList<>();
-            if (!user.scopeDeptIds().isEmpty()) {
-                parts.add("c.dept_id IN (" + placeholders(user.scopeDeptIds().size()) + ")");
-                args.addAll(user.scopeDeptIds());
-            }
-            if (!user.scopeBizIds().isEmpty()) {
-                parts.add("c.biz_id IN (" + placeholders(user.scopeBizIds().size()) + ")");
-                args.addAll(user.scopeBizIds());
-            }
-            if (!user.scopeIdcIds().isEmpty()) {
-                parts.add("c.idc_id IN (" + placeholders(user.scopeIdcIds().size()) + ")");
-                args.addAll(user.scopeIdcIds());
-            }
-            if (parts.isEmpty()) {
-                // 无任何数据范围：不返回任何数据，避免默认放行（IR-10）
-                where.append(" AND 1=0");
-            } else {
-                where.append(" AND (").append(String.join(" OR ", parts)).append(")");
-            }
+            appendScope(where, args, user);
         }
         return new Params(where.toString(), args);
+    }
+
+    /**
+     * 数据范围条件（IR-10）：授权范围内任一维度命中即可见，以 OR 并入。
+     * 无任何范围时置 {@code 1=0}，禁止默认放行。
+     *
+     * <p>抽成独立方法供列表、单条与探针可见性换算共用，避免多处口径分叉。</p>
+     */
+    private static void appendScope(StringBuilder where, List<Object> args, CurrentUser user) {
+        List<String> parts = new ArrayList<>();
+        if (!user.scopeDeptIds().isEmpty()) {
+            parts.add("c.dept_id IN (" + placeholders(user.scopeDeptIds().size()) + ")");
+            args.addAll(user.scopeDeptIds());
+        }
+        if (!user.scopeBizIds().isEmpty()) {
+            parts.add("c.biz_id IN (" + placeholders(user.scopeBizIds().size()) + ")");
+            args.addAll(user.scopeBizIds());
+        }
+        if (!user.scopeIdcIds().isEmpty()) {
+            parts.add("c.idc_id IN (" + placeholders(user.scopeIdcIds().size()) + ")");
+            args.addAll(user.scopeIdcIds());
+        }
+        if (parts.isEmpty()) {
+            where.append(" AND 1=0");
+        } else {
+            where.append(" AND (").append(String.join(" OR ", parts)).append(")");
+        }
+    }
+
+    /**
+     * 授权范围内可承载探针的资产 IP（去重、排除空 IP）。
+     *
+     * <p>用途：ce_probe 表属主是 Go 采集网关（AGENTS.md §0.9），Java 不得直连；
+     * 只能把 CMDB 数据范围换算成 IP 白名单，经 gRPC 下推到网关侧做 SQL 过滤（IR-10）。
+     * 这里只读本服务属主表 cmdb_ci，不产生跨栈数据访问。</p>
+     *
+     * @param limit 返回上限；调用方传 {@code max+1} 以判断是否超限
+     */
+    public List<String> visibleIps(CurrentUser user, int limit) {
+        StringBuilder where = new StringBuilder("c.ip <> ''");
+        List<Object> args = new ArrayList<>();
+        if (!user.superAdmin()) {
+            appendScope(where, args, user);
+        }
+        args.add(limit);
+        // LIMIT 属方言差异，统一收敛在本层（§0.11 ⑧），当前按 ASM-009 未定前的 MySQL 实现
+        return jdbc.queryForList(
+                "SELECT DISTINCT c.ip FROM cmdb_ci c WHERE " + where + " ORDER BY c.ip LIMIT ?",
+                String.class, args.toArray());
     }
 
     private static String placeholders(int size) {
