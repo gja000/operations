@@ -1,5 +1,6 @@
 package io.zmonit.cmdb.api;
 
+import io.zmonit.cmdb.auth.AuthContext;
 import io.zmonit.cmdb.auth.AuthService;
 import io.zmonit.cmdb.auth.CurrentUser;
 import io.zmonit.cmdb.common.ApiResponse;
@@ -109,7 +110,15 @@ public class AssetController {
         return ApiResponse.ok(null);
     }
 
+    /**
+     * 取当前用户：优先使用拦截器解析出的登录态（Bearer 令牌）；
+     * 仅在未经过拦截器的场景下回退到 X-User-Id 模拟（dev-header-auth 控制）。
+     */
     private CurrentUser user(Long userId) {
+        CurrentUser current = AuthContext.current();
+        if (current != null) {
+            return current;
+        }
         return authService.load(userId == null ? 1L : userId);
     }
 }

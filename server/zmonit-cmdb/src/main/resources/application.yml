@@ -38,10 +38,15 @@ management:
       show-details: always
 
 zmonit:
-  # P1 阶段：鉴权未实现（P8 落地 RBAC + 网关令牌），本地以网关头 X-User-Id 模拟登录用户；
-  # 该开关在生产环境必须为 false（届时由 APISIX 注入并经服务端二次校验权限码）。
   security:
+    # 登录态：Bearer 不透明令牌（见 /api/v1/auth/login），三端共用接口以 portal 区分。
+    # dev-header-auth=true 时额外允许 X-User-Id 模拟登录，仅限本地联调；
+    # 生产必须置 false，否则等同于无鉴权（启动时会打 WARN）。
     dev-header-auth: ${DEV_HEADER_AUTH:true}
+    session:
+      ttl-seconds: ${SESSION_TTL_SECONDS:28800}          # 会话有效期，默认 8 小时
+      login-max-failures: ${LOGIN_MAX_FAILURES:5}        # 窗口内允许的失败次数
+      login-window-seconds: ${LOGIN_WINDOW_SECONDS:600}  # 失败计数窗口
 
 logging:
   level:
