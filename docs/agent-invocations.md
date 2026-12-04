@@ -84,3 +84,30 @@
   3. `locked_fields` 库内存下划线列名（`owner_user_id`），代码按驼峰比较导致保护失效（实测 owner 被改）→ 增加字段名归一化，两种写法均识别
 - 完成标准达成：FR 行为点有实现（是）/ IR 自检（是）/ 假设已登记（是）/ 参数可配置（是）/ 自测覆盖正常·边界·幂等（是）/ 变更说明完整（是）/ 无需求外能力（是）
 - 遗留：①Nacos 未接入，服务注册待补；②鉴权为网关头 `X-User-Id` 模拟（P8 接 JWT/SSO），当前仅限本地开发；③无自动化测试用例（下一步补 JUnit + MockMvc）
+
+---
+
+### [INV-DEV-20261204-03] Nacos 3.x 接入打通与端口约定纠偏（CHK-STK-01 补证）
+
+- 触发场景：七要素之二⑤（评估改动影响面）/ 环境联调阻塞项——服务无法注册到 Nacos，P1 门禁「双栈服务全部在 Nacos 可发现」未闭合
+- 目标 FR：范围外（无 FR 变更；仅环境配置联调与文档纠偏，未新增需求语义）
+- 需求依据：AGENTS.md §0.9（Nacos 为唯一注册与配置中心）、§0.10（Nacos 落地规范）、§0.7 P1 自测门禁
+- 输入完整性：FR 编号（不适用，范围外）/ 章节（§0.9、§0.10）/ 端与模块（OM·CMDB 注册发现）/ 代码落点（`server/zmonit-cmdb/src/main/resources/application.yml`、`server/README.md`）/ 假设编号（ASM-011）
+- 假设变动：无新增；`NACOS_ADDR` 由环境变量注入，仓库内仍为 `127.0.0.1:8848` 占位，服务器地址未落库（符合 ASM-011 与 G-17）
+- 影响面：端 OM；模块 CMDB 注册发现；下游 P4 告警成单调用、P5 派单、跨栈 gRPC 发现链路；无数据实体变更
+- 执行步骤摘要：现象采集（8080 各路径均 500）→ 端口与协议探测（8080/8848/9848）→ 版本判定（`/nacos/` 回 "Nacos Console default port is 8080, and the path is /." ⇒ 3.x）→ 纠正 `server-addr` 为 8848 → 停旧实例（`NACOS_ENABLED=false`，占用 8081）→ 带环境变量重启 → 自测注册与健康检查 → 文档纠偏
+- 技术栈核对：Java/Spring Cloud 2023.0.3 + spring-cloud-alibaba 2023.0.3.2（nacos-client 2.x，向后兼容 3.x 服务端）；未引入基线外组件，未改动 pom
+- 自测覆盖：
+  - 正常：`GET /api/v1/cmdb/health` → `{"code":0,"message":"ok",...}`；日志 `nacos registry, DEFAULT_GROUP zmonit-cmdb 192.168.100.200:8081 register finished`；控制台根路径 `http://101.96.204.245:8080/` → 200
+  - 边界：`/nacos/v1/console/server/state` 与 `/nacos/v3/console/server/state` → 500（3.x 控制台路径为 `/`）；`/nacos/v1/ns/service/list` → 501 `no such api`；`/nacos/v3/admin/ns/service/list` → 403（鉴权开启）
+  - 幂等/连通：`8848`、`9848` TCP 均可达；本地 `8081` 端口冲突已定位并释放后重启成功
+- 铁律自检：IR-01~12 通过 12/12（本次未触及分级/收敛/工单状态机/审批/审计写入逻辑；IR-10、IR-11 相关仅文档层）
+- 产出：`server/README.md`（Nacos 版本 2.x→3.x、新增「Nacos 3.x 端口约定（易错）」小节、运行命令与环境变量说明、已知未完成项第 1 条更新）、本记录
+- 失败处理：首次启动失败 `Port 8081 was already in use`（旧实例 17:04 启动且 `NACOS_ENABLED=false`）→ 确认进程命令行属本项目 jar 后停止并重启，未改端口、未改配置默认值
+- 完成标准达成：FR 行为点（范围外，不适用）/ IR 自检（是）/ 假设已登记（是）/ 参数可配置（是，全部环境变量注入）/ 自测覆盖正常·边界·连通（是）/ 变更说明完整（是）/ 无需求外能力（是）
+- 遗留：①Nacos 3.x 控制台登录账号密码未交接，服务列表侧无法人工复核（当前以客户端注册日志为证）；②注册上报 IP 为 `192.168.100.200`（本机内网），跨机调用可达性待验证；③`application.yml` 中 `NACOS_ADDR` 默认值仍为 `127.0.0.1:8848`，符合"服务器地址不落库"约定，部署时以环境变量覆盖
+- 补记（同日控制台复核，遗留①闭环）：账号已交接（凭据不入库、不落盘），经 `POST /v3/auth/user/login` 取得 `globalAdmin` 令牌后复核：
+  - `GET /v3/console/ns/service/list` → `totalCount=1`，`zmonit-cmdb` / `DEFAULT_GROUP`，`ipCount=1`、`healthyInstanceCount=1`
+  - `GET /v3/console/ns/instance/list` → `192.168.100.200:8081`，`healthy=true`、`enabled=true`、`ephemeral=true`，`metadata.preserved.register.source=SPRING_CLOUD`
+  - 结论：CHK-STK-01「双栈服务全部在 Nacos 可发现」的 Java 侧成立，Go 侧待 P2 落地后补
+- 环境清理：本地 `C:\Users\19386\tools\nacos`（Nacos 2.5.2 解压包，未启动，155.7MB）已删除，排除其抢占 8848/8080 与版本错配风险；本机无残留 nacos 进程

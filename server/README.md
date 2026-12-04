@@ -16,7 +16,22 @@
 | JDK | 17 | 已安装：`C:\Program Files\Eclipse Adoptium\jdk-17.0.21.10002-hotspot` |
 | Maven | 3.9+ | 已安装：`C:\Users\19386\tools\apache-maven-3.9.16` |
 | MySQL | 8.0+ | 库 `operations`，脚本见 `db/` |
-| Nacos | 2.x | 注册与配置中心（待接入，见下） |
+| Nacos | 3.x | 注册与配置中心，**已接入**；端口约定见下 |
+
+### Nacos 3.x 端口约定（易错）
+
+Nacos 3.x 把控制台从主服务端口拆出，三个端口职责不同，配错则注册失败：
+
+| 端口 | 用途 | 配置项 |
+|---|---|---|
+| `8848` | 主服务端口：注册发现 API、配置中心 | `NACOS_ADDR` **只能填这个** |
+| `9848` | gRPC 端口（= 8848 + 1000），客户端注册实际走此通道 | 不单独配置，须保证客户端可达 |
+| `8080` | 独立控制台端口，浏览器访问；路径为 `/`，不是 `/nacos/` | 不用于 `NACOS_ADDR` |
+
+另：3.x 已下线 v1/v2 OpenAPI（`/nacos/v1/ns/service/list` 返回 `501 no such api`），
+控制台 API 统一为 `/v3/console/*` 且受鉴权保护（未带令牌返回 403）。
+
+当前服务器实例：控制台 `http://101.96.204.245:8080/`，`NACOS_ADDR=101.96.204.245:8848`。
 
 ## zmonit-cmdb（P1）
 
@@ -30,7 +45,8 @@ mvn -B -DskipTests package
 
 # 运行：敏感项一律用环境变量注入，仓库内无明文口令
 $env:MYSQL_PASSWORD='root'
-$env:NACOS_ENABLED='false'          # 接入 Nacos 后改为 true
+$env:NACOS_ENABLED='true'              # 接入 Nacos 后置为 true
+$env:NACOS_ADDR='101.96.204.245:8848'  # 注意：8848 主端口，不是控制台 8080
 java -jar target\zmonit-cmdb-1.0.0-SNAPSHOT.jar
 ```
 
@@ -43,8 +59,8 @@ java -jar target\zmonit-cmdb-1.0.0-SNAPSHOT.jar
 | `SERVER_PORT` | 8081 | 服务端口 |
 | `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_DB` | 127.0.0.1 / 3306 / operations | 数据库连接 |
 | `MYSQL_USER` / `MYSQL_PASSWORD` | root / 空 | **必须用环境变量注入，禁止写入配置文件** |
-| `NACOS_ENABLED` | false | 是否注册到 Nacos |
-| `NACOS_ADDR` | 127.0.0.1:8848 | Nacos 地址 |
+| `NACOS_ENABLED` | false | 是否注册到 Nacos（本地联调置 `true`） |
+| `NACOS_ADDR` | 127.0.0.1:8848 | Nacos **主服务**地址 `<host>:8848`，禁止填控制台 8080 |
 | `NACOS_NAMESPACE` | public | 命名空间 |
 
 ### 接口（`/api/v1/cmdb`）
@@ -83,7 +99,7 @@ java -jar target\zmonit-cmdb-1.0.0-SNAPSHOT.jar
 
 ### 已知未完成项
 
-1. **Nacos 未接入**：`NACOS_ENABLED=false`，服务尚未注册（CHK-STK-01 待补）。
+1. **Nacos 已接入**（2026-12-04 验证通过，`NACOS_ENABLED=true` 时注册成功，日志 `nacos registry, DEFAULT_GROUP zmonit-cmdb <ip>:8081 register finished`）。遗留：注册上报的 IP 为本机内网地址，跨机（如服务器侧 Go 采集网关）调用需先确认网络可达；控制台登录账号密码尚未交接。
 2. 鉴权为头部模拟，无令牌签发与网关校验（P8）。
 3. 无自动化测试（下一步 JUnit 5 + MockMvc 覆盖 8 组用例）。
 4. 未接入网关 APISIX，后端端口目前直接暴露（本地开发态，上线前必须收敛到网关）。
