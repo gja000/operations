@@ -14,12 +14,14 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"time"
 
 	cev1 "github.com/gja000/operations/api/ce/v1"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/config"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/logic"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/server"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/store"
+	"github.com/gja000/operations/server/zmonit-gateway/internal/topology"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/watchdog"
 	"github.com/zeromicro/go-zero/core/conf"
 	"github.com/zeromicro/go-zero/core/logx"
@@ -46,9 +48,36 @@ func main() {
 	}
 	defer func() { _ = st.Close() }()
 
+	// 拓扑级依赖抑制的数据源（ASM-015 通道，ADR-001）：
+	// 拓扑属主在 Java CMDB，本网关经 gRPC 只读拉取快照后本地算上游闭包，不直连 cmdb 表。
+	topoCache, err := topology.New(topology.Config{
+		Enabled:         c.Topology.Enabled,
+		Endpoint:        c.Topology.Endpoint,
+		Plaintext:       c.Topology.Plaintext,
+		RefreshInterval: time.Duration(c.Topology.RefreshSec) * time.Second,
+		CallTimeout:     time.Duration(c.Topology.CallTimeoutMs) * time.Millisecond,
+		PageSize:        int32(c.Topology.PageSize),
+		MaxPages:        c.Topology.MaxPages,
+		MaxDepth:        c.Topology.MaxDepth,
+		StaleTTL:        time.Duration(c.Topology.StaleTTLSec) * time.Second,
+		MaxNodes:        c.Topology.MaxNodes,
+		MaxEdges:        c.Topology.MaxEdges,
+		RelationTypes:   c.Topology.RelationTypes,
+	})
+	if err != nil {
+		logx.Must(fmt.Errorf("拓扑快照通道初始化失败: %w", err))
+	}
+	defer func() { _ = topoCache.Close() }()
+
 	gateway := logic.NewGateway(c, st)
 	probeQuery := logic.NewProbeQuery(c, st)
-	alerts := logic.NewAlert(st, c.DefaultPageSize, c.ProbeQueryMaxPageSize)
+	alerts := logic.NewAlert(st, topoCache, c.DefaultPageSize, c.ProbeQueryMaxPageSize)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 先同步拉一次快照（失败不阻塞启动，由周期任务补偿），再进入周期刷新
+	topoCache.Start(ctx)
 
 	srv := zrpc.MustNewServer(c.RpcServerConf, func(grpcServer *grpc.Server) {
 		// 探针接入服务（对外，mTLS）
@@ -62,8 +91,6 @@ func main() {
 	defer srv.Stop()
 
 	// 离线看门狗：心跳缺失产生离线事件，经告警收敛链路决定是否通知与成单（FR-CE-08 / IR-01）
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	go watchdog.New(c, st, watchdog.NewAlertNotifier(c, alerts)).Start(ctx)
 
 	logx.Infof("采集网关启动 listen=%s", c.ListenOn)

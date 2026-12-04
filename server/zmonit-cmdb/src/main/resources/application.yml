@@ -73,6 +73,15 @@ zmonit:
     gateway-addr: ${CE_GATEWAY_ADDR:127.0.0.1:9090}      # 网关 gRPC 地址
     timeout-ms: ${CE_TIMEOUT_MS:3000}                    # 单次调用 deadline
     plaintext: ${CE_GRPC_PLAINTEXT:true}                 # 仅本地开发为 true，生产必须 mTLS
+  # gRPC 服务端（ASM-015 / ADR-001）：向 Go 收敛侧只读导出 CMDB 依赖拓扑
+  grpc:
+    port: ${CMDB_GRPC_PORT:9091}
+    plaintext: ${CMDB_GRPC_PLAINTEXT:true}               # 仅本地开发为 true，生产必须 mTLS
+  # 拓扑快照导出策略（容量保护，参数化避免写死）
+  topology:
+    page-size: ${TOPOLOGY_PAGE_SIZE:500}                 # 未指定时每页条数
+    max-page-size: ${TOPOLOGY_MAX_PAGE_SIZE:2000}        # 单页硬上限
+    max-edges: ${TOPOLOGY_MAX_EDGES:200000}              # 单次快照导出的依赖边上限，超出截断并告警
 
 logging:
   level:

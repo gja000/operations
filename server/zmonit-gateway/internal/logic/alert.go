@@ -9,35 +9,44 @@ import (
 
 	cev1 "github.com/gja000/operations/api/ce/v1"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/store"
+	"github.com/gja000/operations/server/zmonit-gateway/internal/topology"
 	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
+// suppressReasonMaxLen 与 alert.suppress_reason 列宽一致（VARCHAR(64)），
+// 超长会触发数据库严格模式报错，故落库前必须收敛长度。
+const suppressReasonMaxLen = 64
+
 // Alert 告警收敛与查询逻辑。
 //
 // 收敛链路严格按《需求文档》§7.6 顺序执行：
 //   ① 同源去重（dedup_key）→ ② 时间窗合并（window_start 对齐）
-//   → ③ 依赖抑制 → ④ 维护窗口静默
+//   → ③ 依赖抑制（同源高等级抑制 + 上游故障抑制下游衍生）→ ④ 维护窗口静默
 // 只有通过 ③④ 的告警才允许对外通知与成单（IR-01）。
 //
 // 策略参数（级别、合并窗口、维护窗口）全部来自 alert_rule / alert_maintenance_window，
 // 代码内不写死任何级别或时限（§0.11 ①、ASM-005）。
 type Alert struct {
 	st        *store.Store
+	topo      topology.Provider
 	defaultPz int64
 	maxPz     int64
 }
 
-// NewAlert 构造告警逻辑
-func NewAlert(st *store.Store, defaultPageSize, maxPageSize int) *Alert {
+// NewAlert 构造告警逻辑。
+//
+// topo 为拓扑级依赖抑制的数据来源（CMDB 拓扑快照缓存，见 ADR-001），
+// 传 nil 表示不做拓扑抑制，仅保留同源降噪。
+func NewAlert(st *store.Store, topo topology.Provider, defaultPageSize, maxPageSize int) *Alert {
 	if defaultPageSize <= 0 {
 		defaultPageSize = 20
 	}
 	if maxPageSize <= 0 {
 		maxPageSize = 100
 	}
-	return &Alert{st: st, defaultPz: int64(defaultPageSize), maxPz: int64(maxPageSize)}
+	return &Alert{st: st, topo: topo, defaultPz: int64(defaultPageSize), maxPz: int64(maxPageSize)}
 }
 
 // Ingest 告警统一入口：外部源上报与探针看门狗共用，保证收敛口径唯一。
@@ -91,7 +100,7 @@ func (a *Alert) Ingest(ctx context.Context, req *cev1.IngestAlertRequest) (*cev1
 		threshold = rule.ThresholdDesc
 	}
 
-	// ③ 依赖抑制：同来源已有更高级别活跃告警时，低级别衍生告警不再外发。
+	// ③ 依赖抑制：两段判定，先同源、后跨资产。
 	//
 	// 判定基准是「当下」而非事件自报时间：上游故障是否仍在持续，取决于最近一段时间
 	// 内有没有该来源的高等级告警，而不是这条低等级事件自称发生在何时
@@ -107,6 +116,14 @@ func (a *Alert) Ingest(ctx context.Context, req *cev1.IngestAlertRequest) (*cev1
 			// 抑制判定失败不能静默放行，也不能阻断链路：记录后按"未抑制"继续，
 			// 由下游通知频控兜底；此处必须留痕以便排查漏报
 			logx.WithContext(ctx).Errorf("依赖抑制判定失败 source=%s err=%v", sourceID, e)
+		} else if rootIP, reason, e := a.checkUpstreamSuppression(ctx, strings.TrimSpace(req.GetSourceIp()), since, level, dedupKey); e != nil {
+			// 拓扑不可用（未就绪/超期/CMDB 不可达）时按"未抑制"放行：
+			// 漏抑制只多一条告警，误抑制会让真实故障无人知晓
+			logx.WithContext(ctx).Errorf("拓扑级依赖抑制不可用，本条按未抑制放行 source=%s ip=%s err=%v",
+				sourceID, req.GetSourceIp(), e)
+		} else if rootIP != "" {
+			alertStatus = store.AlertStatusSuppressed
+			suppressReason = reason
 		}
 	}
 
@@ -151,6 +168,53 @@ func (a *Alert) Ingest(ctx context.Context, req *cev1.IngestAlertRequest) (*cev1
 		SuppressReason: row.SuppressReason,
 		Level:          int32(row.Level),
 	}, nil
+}
+
+// checkUpstreamSuppression 拓扑级依赖抑制（§7.6 第三步的上游部分）。
+//
+// 链路：告警来源 IP → CMDB 拓扑快照算出上游资产 IP 集合 → 查上游是否存在
+// 更高级别的活跃告警。存在则本条是上游故障的衍生结果，应落 suppression 且不外发。
+//
+// 返回 (根因IP, 抑制原因, err)：
+//   - 未启用/未登记该 IP/上游为空：返回 ("", "", nil)，不抑制；
+//   - 拓扑不可用：返回 ("", "", err)，由调用方按「未抑制」放行并留痕；
+//   - 命中抑制：返回 (根因IP, "UPSTREAM_ACTIVE:<根因IP>", nil)。
+//
+// 这里不做任何归属推断（禁止按 IP 段/主机名前缀猜上下游），关联依据完全来自 CMDB 台账。
+func (a *Alert) checkUpstreamSuppression(ctx context.Context, sourceIP string, since time.Time,
+	level int, dedupKey string) (string, string, error) {
+	if a.topo == nil || sourceIP == "" {
+		return "", "", nil
+	}
+	upstreamIPs, err := a.topo.UpstreamIPs(sourceIP)
+	if err != nil {
+		// 总开关关闭属于正常配置，不算异常，不刷日志
+		if errors.Is(err, topology.ErrDisabled) {
+			return "", "", nil
+		}
+		return "", "", err
+	}
+	if len(upstreamIPs) == 0 {
+		return "", "", nil
+	}
+
+	rootIP, rootAlertNo, hit, err := a.st.FindActiveHigherLevelAlertByIPs(ctx, upstreamIPs, since, level, dedupKey)
+	if err != nil {
+		return "", "", err
+	}
+	if !hit {
+		return "", "", nil
+	}
+
+	logx.WithContext(ctx).Infof("拓扑级依赖抑制 ip=%s 根因IP=%s 根因告警=%s 上游资产数=%d 本级=P%d",
+		sourceIP, rootIP, rootAlertNo, len(upstreamIPs), level)
+
+	reason := "UPSTREAM_ACTIVE:" + rootIP
+	if len(reason) > suppressReasonMaxLen {
+		// 极长 IPv6 会超出列宽，此时保留原因码、丢弃 IP（完整 IP 已进日志，可回溯）
+		reason = "UPSTREAM_ACTIVE"
+	}
+	return rootIP, reason, nil
 }
 
 // List 告警分页列表

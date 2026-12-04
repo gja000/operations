@@ -114,11 +114,10 @@ func (s *Store) InMaintenanceWindow(ctx context.Context, sourceType, sourceID st
 
 // HasActiveHigherLevelAlert 同来源是否已存在更高级别的活跃告警。
 //
-// 这是「依赖抑制」的局部实现：同一来源（如同一台主机）在窗口内已有更高等级告警时，
+// 这是「依赖抑制」的同源部分：同一来源（如同一台主机）在窗口内已有更高等级告警时，
 // 更低等级的衍生告警不再重复通知，避免同一故障触发多条外呼。
 //
-// 说明：§7.6 的「上游故障抑制下游衍生告警」需要 CMDB 依赖拓扑，而拓扑属主在 Java，
-// 跨栈同步通道尚未建立，本轮未实现，已登记为待补项（见 docs/agent-invocations.md）。
+// 跨资产的部分见 FindActiveHigherLevelAlertByIPs（依赖 CMDB 拓扑，通道见 ADR-001）。
 func (s *Store) HasActiveHigherLevelAlert(ctx context.Context, sourceType, sourceID string,
 	since time.Time, level int, excludeDedupKey string) (bool, error) {
 	var n int
@@ -134,6 +133,43 @@ func (s *Store) HasActiveHigherLevelAlert(ctx context.Context, sourceType, sourc
 		return false, fmt.Errorf("查询同源高等级告警失败: %w", err)
 	}
 	return n > 0, nil
+}
+
+// FindActiveHigherLevelAlertByIPs 拓扑级依赖抑制判定（§7.6 第三步，通道见 ADR-001）。
+//
+// 在「上游资产 IP 集合」中查找是否存在更高级别的活跃告警：存在则说明本条告警大概率是
+// 上游故障的衍生结果，不应再外发与成单。返回命中的上游 IP 与告警号，
+// 供 suppress_reason 记录根因，便于回溯「这条为什么没通知」。
+//
+// 只匹配 level 数值更小（更严重）的告警：上游的 P4 提示不应当压制下游的 P0 致命告警。
+// 上游 IP 集合由调用方通过 CMDB 拓扑快照算出，本方法不做任何归属推断。
+func (s *Store) FindActiveHigherLevelAlertByIPs(ctx context.Context, ips []string, since time.Time,
+	level int, excludeDedupKey string) (rootIP, alertNo string, hit bool, err error) {
+	if len(ips) == 0 {
+		return "", "", false, nil
+	}
+	args := make([]any, 0, len(ips)+3)
+	for _, ip := range ips {
+		args = append(args, ip)
+	}
+	args = append(args, level, since, excludeDedupKey)
+
+	err = s.db.QueryRowContext(ctx, `
+		SELECT source_ip, alert_no FROM alert
+		 WHERE source_ip IN (`+probePlaceholders(len(ips))+`)
+		   AND level < ?
+		   AND last_occur_at >= ?
+		   AND status IN (0, 1, 2)
+		   AND dedup_key <> ?
+		 ORDER BY level ASC, last_occur_at DESC
+		 LIMIT 1`, args...).Scan(&rootIP, &alertNo)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, fmt.Errorf("查询上游活跃告警失败: %w", err)
+	}
+	return rootIP, alertNo, true, nil
 }
 
 // UpsertAlert 落库并完成「同源去重 + 时间窗合并」（§7.6 第一、二步）。

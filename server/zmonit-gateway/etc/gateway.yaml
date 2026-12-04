@@ -27,6 +27,28 @@ ProbeQueryMaxPageSize: 100   # 单页硬上限，超出按此截断
 AuthorizedProbes:
   probe-demo-0001: db5c52ccf6a310727c1fff8910a0feea2aba358b71e085bb8f273cd4255e975e
 
+# --- 拓扑级依赖抑制（§7.6 第三步，ASM-015 / ADR-001） ---
+# 通道：Java CMDB 经 gRPC 只读导出拓扑快照，本网关定时拉取后本地算上游闭包，
+# 不直连 cmdb_ci_relation（§0.9 跨栈红线）。
+# 降级取向：拓扑是降噪优化而非告警链路必要条件——拉取失败沿用旧快照，
+# 超期则自动跳过拓扑抑制并按「未抑制」放行（漏抑制只多一条告警，误抑制会让故障无人知晓）。
+Topology:
+  Enabled: true
+  Endpoint: 127.0.0.1:9091      # zmonit-cmdb gRPC 端口（对应 CMDB_GRPC_PORT）
+  Plaintext: true               # 仅本地开发；生产必须双向 TLS（证书体系待 ASM-011）
+  RefreshSec: 300               # 快照刷新周期
+  CallTimeoutMs: 5000           # 单页拉取 deadline
+  PageSize: 500                 # 分页大小
+  MaxPages: 2000                # 分页轮次上限，防 next_page_token 不收敛
+  MaxDepth: 5                   # 上游闭包最大跳数，防深层拓扑放大查询
+  StaleTTLSec: 1800             # 超过该时长未刷新成功即停用快照（不得小于 RefreshSec）
+  MaxNodes: 200000              # 快照节点数上限
+  MaxEdges: 500000              # 快照边数上限
+  # 参与抑制的关系类型白名单；CONNECTS_TO 双向不参与，避免把网络对端误判成根因
+  RelationTypes:
+    - DEPENDS_ON
+    - RUNS_ON
+
 # --- 注册发现 ---
 # 本阶段不接 Nacos：开发机处于 NAT 之后，注册上报内网 IP 对外不可达（ASM-012 待确认）。
 # 部署形态确认后在此开启 Nacos 注册，禁止在代码中写死地址。

@@ -148,6 +148,21 @@ function fmtTime(value) {
   return value.replace('T', ' ').replace('Z', '').slice(0, 19)
 }
 
+/**
+ * 未外发原因的可读化（suppress_reason 由网关按原因码写入，见 ADR-001）。
+ * 未知原因码原样展示，避免前端猜测语义导致与后端口径漂移。
+ */
+function suppressReasonText(reason) {
+  if (!reason) return '—'
+  if (reason === 'HIGHER_LEVEL_ACTIVE') return '同源已存在更高级别活跃告警'
+  if (reason.startsWith('UPSTREAM_ACTIVE')) {
+    const ip = reason.slice('UPSTREAM_ACTIVE:'.length)
+    return ip ? `上游资产故障未恢复（${ip}），本条为下游衍生告警` : '上游资产故障未恢复，本条为下游衍生告警'
+  }
+  if (reason.startsWith('MAINTENANCE:')) return `维护窗口静默：${reason.slice('MAINTENANCE:'.length)}`
+  return reason
+}
+
 function levelOf(v) {
   return LEVEL_TEXT[v] || `P${v}`
 }
@@ -316,7 +331,7 @@ onMounted(() => {
               {{ drawer.alert.ticketNo || '未成单' }}
             </el-descriptions-item>
             <el-descriptions-item v-if="drawer.alert.suppressReason" label="未外发原因" :span="2">
-              <span class="warn-text">{{ drawer.alert.suppressReason }}</span>
+              <span class="warn-text">{{ suppressReasonText(drawer.alert.suppressReason) }}</span>
             </el-descriptions-item>
           </el-descriptions>
 

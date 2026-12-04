@@ -336,3 +336,92 @@ IR-10 告警列表与详情均按来源 IP 换算数据范围。
 4. 升级策略（P0 立即、P1 30min 等未响应升级）本次只落了级别与渠道，**未实现超时升级判定**，属 P5 SLA 范围。
 5. 工单仅落 `PENDING_DISPATCH`，派单四要素与状态机属 P5。
 6. P3 监控观测仍为空，告警数据源目前只有探针离线与自检注入，指标阈值类规则（CPU/连接数）缺真实上报。
+
+---
+
+### [INV-DEVGUARD-20261204-03] ASM-015 拓扑级依赖抑制落地前的开发期约束检查
+
+- 触发方式：自动（命中「新建或修改 `.go`/`.java`/`.proto`/`.sql`」「涉及告警收敛」「涉及跨栈调用与 proto 契约」「涉及时限与渠道配置化」）
+- 变更范围：`proto/cmdb/v1/topology.proto`、`api/cmdb/v1/*`、`server/zmonit-gateway/internal/{topology,store,logic,config}/*`、`server/zmonit-cmdb/{pom.xml, config/GrpcServerConfig, grpc/TopologyQueryService, repo/TopologyRepository}`、`db/ddl/V1.4__topology_suppression.sql`　　所属端：OM（CE 采集行为不变）　　　FR：FR-OM-07 告警收敛、FR-OM-18 CMDB 台账
+- 所属栈：Java（CMDB 属主，gRPC 服务端）+ Go（告警收敛属主，gRPC 客户端）　　假设状态：ASM-015 经 ADR-001 转「已失效」；ASM-014 仍待确认（IP 关联）；ASM-011 待确认（mTLS 证书体系）
+- IR 扫描结果：12/12 通过
+  - IR-01：拓扑抑制在收敛第三步内执行，抑制结论落 `status=3` 后不进入通知与成单，与外发顺序一致
+  - IR-09：抑制判定失败不重复外发、不放行重复成单；快照刷新为整轮原子替换，任一分页失败保留旧快照，不会出现半份拓扑
+  - IR-12：跨栈改动已出 ADR-001，影响面（OM 告警链路 + CMDB 只读导出面）写入文档，CE/ES 不受影响
+- 专项结果：分级 ok（级别仍由 alert_rule 决定，未新增硬编码） | 状态机 n/a（P5） | 收敛成单 ok（四步顺序未变，第三步补充上游分支） | 审批 n/a（P6） | 审计 n/a（P8）
+- 双栈与通道：Go 侧不直连 `cmdb_ci_relation`，Java 侧不直连 `alert`；跨栈仅 gRPC unary，方法只读且带 deadline、分页与 version 一致性校验；无 RocketMQ 依赖
+- 配置化与假设隔离：刷新周期、陈旧阈值、分页大小、深度上限、规模上限、关系类型白名单全部配置化；明文/双向 TLS 由开关控制，生产关闭明文时启动失败而非静默降级
+- 结论：pass　　必改项：无（自检首轮暴露「拓扑不可用时是否误抑制」的取向问题，已在实现中定为「按未抑制放行」并补断言）
+- 完成标准达成：FR 与端确认（是）；IR 逐条结论（是）；五类实现（3 类适用均符合）；参数配置化（是）；双栈合规（是）；基线外组件为零（是）；假设隔离（是）；记录落盘（本条）
+- 遗留风险：ASM-014 未决，拓扑抑制的资产关联仍依赖 `ce_probe.ip = cmdb_ci.ip`，IP 变更或多资产同 IP 时判定可能失准
+
+---
+
+### [INV-DEV-20261204-08] ASM-015 补齐拓扑级依赖抑制：gRPC 只读拓扑快照通道
+
+- 触发场景：七要素之二③（改造收敛链路的核心步骤）
+- 目标 FR：FR-OM-07（告警收敛：依赖抑制）、FR-OM-18（CMDB 依赖拓扑）
+- 需求依据：需求文档 §7.6 收敛规则第三项「依赖抑制」；§8.1 端到端 ≤1 分钟；AGENTS.md §0.9 跨栈只允许 gRPC 与 RocketMQ
+- 输入完整性：FR 编号（有）/ 章节（有）/ 端与模块（OM·告警中心 + OM·CMDB）/ 代码落点（proto、gateway、cmdb、db/ddl）/ 假设编号（ASM-015 结案、ASM-014 沿用）
+- 假设变动：**ASM-015 转「已失效」**（通道经 ADR-001 定案）；沿用 ASM-014（IP 关联）、ASM-011（mTLS 证书待定）
+- 影响面：端 OM；模块 告警收敛、CMDB 拓扑导出；数据实体 alert（新增抑制原因取值）、cmdb_ci/cmdb_ci_relation（只读导出）；下游 通知与成单（抑制后不进入）、P5 派单（降噪后单量下降）；CE 采集与 ES 自助端无影响
+
+**一、通道选型（ADR-001）**
+
+| 维度 | 采纳：Go 拉取 gRPC 快照 | 否决：Java 经 RocketMQ 推送 |
+|---|---|---|
+| 中间件依赖 | 无 | 需 broker（本地未部署） |
+| 冷启动 | 首次即全量，天然覆盖 | 仍需全量拉取接口，等于两套都做 |
+| 失败处理 | 保留旧快照，超期停用 | 需版本对齐与补偿 |
+
+**二、方向语义（本次最易错处）**
+
+`cmdb_ci_relation` 为 `from DEPENDS_ON to`，from 依赖 to，to 是被依赖方（根因侧）。故障沿 `to → from` 传播，
+故「某资产的上游」= 从该资产出发沿 `from → to` 可达的节点集合。反向不成立（上游自身不会被下游反抑制）。
+
+**三、收敛第三步的两段判定**
+
+1. 同源：同一 source 已有更高级别活跃告警 → `HIGHER_LEVEL_ACTIVE`（沿用 P4 实现）
+2. 跨资产：来源 IP → 拓扑快照算上游 IP 集合 → 上游存在更高级别活跃告警 → `UPSTREAM_ACTIVE:<根因IP>`
+- 只匹配级别数值更小（更严重）的上游告警：上游 P4 提示不得压制下游 P0
+- 关系类型白名单默认 `DEPENDS_ON,RUNS_ON`；`CONNECTS_TO` 双向，参与会误抑制，不纳入
+
+**四、降级与失败处理**
+
+| 情形 | 行为 |
+|---|---|
+| 从未拉到快照 / 刷新失败且超期 | 跳过拓扑抑制，按「未抑制」放行并留痕 |
+| 刷新失败但快照仍在陈旧阈值内 | 沿用旧快照继续降噪 |
+| 快照规模超上限或分页不收敛 | 整轮失败，保留旧快照，不做部分替换 |
+| 关闭明文但证书未就绪 | 启动失败，禁止静默降级为明文 |
+
+取向说明：漏抑制只多一条告警，误抑制会让真实故障无人知晓，因此所有不确定路径一律放行。
+
+**五、改动文件**
+
+`docs/adr/ADR-001-ASM-015-topology-suppression.md`、`proto/cmdb/v1/topology.proto`、`api/cmdb/v1/{topology,topology_grpc}.pb.go`、
+`db/ddl/V1.4__topology_suppression.sql`、
+`zmonit-gateway/{internal/topology/cache.go, internal/topology/cache_test.go, internal/store/alert.go, internal/logic/alert.go, internal/config/config.go, gateway.go, etc/gateway.yaml, cmd/alertcheck/main.go}`、
+`zmonit-cmdb/{pom.xml, src/main/resources/application.yml, config/GrpcServerConfig.java, grpc/TopologyQueryService.java, repo/TopologyRepository.java}`、
+`docs/assumptions.md`、`AGENTS.md`
+
+**六、自测结论**
+
+正常链路（真实 gRPC 端到端，alertcheck 10/10 通过）：
+- `AL...000034` 上游 10.20.5.2 P0 → 未抑制，成单
+- `AL...000035` 下游 10.20.3.10 P2 → `status=3`，`suppress_reason=UPSTREAM_ACTIVE:10.20.5.2`，未建单
+- `AL...000036` 上游 10.20.5.2 P2 → 未被反抑制（方向验证），`status=2`
+
+降级链路：停掉 CMDB 后重启网关，日志 `首次拉取拓扑快照失败，暂降级为仅同源抑制`，
+同一自检「上游故障抑制下游衍生告警」转为 `suppressed=false`，告警照常外发 → 证明通道故障不阻断告警主链路、不产生误抑制。
+
+分页与版本：page_size=2 拉取，3 页拼出 6 节点 6 边、跨页无重复、version 一致；过期 version 请求返回 `FailedPrecondition`。
+
+单测：`go test ./server/zmonit-gateway/...` 通过，覆盖方向、白名单过滤、成环终止、深度截断、未登记 IP 不推断、配置校验。
+
+**七、遗留**
+
+1. ASM-014 未决：告警来源 IP → 资产 仍按 `ce_probe.ip = cmdb_ci.ip` 换算，IP 变更或同 IP 多资产时抑制判定可能失准；FR-CE-03 回写 `ci_no` 后应改为按 ci_no 关联。
+2. 抑制观察窗沿用 `alert_rule.window_sec`，未单独配置「上游恢复后下游告警滞后」的更长窗口，待需求方确认。
+3. 双向 TLS 证书体系待 ASM-011，当前仅开发期明文可用。
+4. 跨栈异步仍未接 RocketMQ；将来引入时只作为「拓扑变更触发提前刷新」的加速，全量拉取接口保留为唯一真源获取方式。
