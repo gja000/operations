@@ -1,0 +1,98 @@
+syntax = "proto3";
+
+package ce.v1;
+
+option go_package = "github.com/gja000/operations/api/ce/v1;cev1";
+
+// =============================================================================
+// ZMONIT 采集执行端（CE）探针 <-> 采集网关 契约
+//
+// 依据：需求文档 §5.2 采集链路、§8.3 传输安全；AGENTS.md §0.8 CE 探针管理
+// FR：FR-CE-07 注册密钥认证、FR-CE-08 心跳与离线阈值、FR-CE-10 双向认证、
+//     FR-CE-11 一次性凭据防重放、FR-CE-12 断网补传去重键
+//
+// 状态：**内部草案，待 ASM-002（接口清单与报文规范）确认后定稿**。
+//       字段只增不复用编号，删除须 reserved；未确认前不得对外宣称已定稿。
+// 通道：探针 -> 网关走 gRPC + 双向 TLS（DEC-001 §0.9），不得以 HTTP+自定义 JSON 替代。
+// =============================================================================
+
+// 探针注册。注册前双方已完成 mTLS 握手（FR-CE-10），此处的 probe_key 是第二因子：
+// 探针身份密钥，仅注册时一次性提交，网关侧只存哈希（FR-CE-07）。
+message RegisterRequest {
+  string probe_key = 1;             // 探针身份密钥（预置），网关侧比对哈希，禁止明文存储
+  string hostname = 2;              // 主机名，用于资产比对
+  string ip = 3;                    // 采集上报的本机 IP
+  string os = 4;                    // 操作系统，如 windows/linux
+  string arch = 5;                  // CPU 架构
+  string agent_version = 6;         // 探针版本，用于远程升级判定（FR-CE-09）
+  string group_name = 7;            // 分组，支持按组下发配置（FR-CE-08）
+  map<string, string> tags = 8;     // 标签，纳管与筛选（FR-CE-08）
+  string nonce = 9;                 // 一次性随机串，配合网关校验重放（FR-CE-11）
+  int64 client_ts = 10;             // 探针本地时间（毫秒），仅用于时钟偏移观测，不参与判定
+  string probe_id = 11;             // 探针预置唯一标识（安装时写入），与 probe_key 共同构成注册凭据
+}
+
+message RegisterResponse {
+  string probe_id = 1;              // 网关分配的唯一探针标识，后续上报必须携带
+  string credential = 2;            // 短期凭据，用于后续心跳与上报鉴权（FR-CE-11）
+  int64 credential_expire_at = 3;   // 凭据过期时间（UTC 毫秒）
+  int32 heartbeat_interval_sec = 4; // 心跳周期，由服务端下发，探针不得自行固定（配置化）
+  int32 collect_interval_sec = 5;   // 采集周期，按设备类型下发（配置化）
+  int64 server_ts = 6;              // 服务端时间（UTC 毫秒），供探针校正时钟
+}
+
+// 心跳。网关据 last_heartbeat_at 与离线阈值判定离线（FR-CE-08）。
+message HeartbeatRequest {
+  string probe_id = 1;
+  string credential = 2;            // 注册时下发的短期凭据
+  string agent_version = 3;
+  int64 client_ts = 4;
+  string nonce = 5;                 // 防重放
+}
+
+message HeartbeatResponse {
+  bool accepted = 1;
+  int64 server_ts = 2;
+  int32 heartbeat_interval_sec = 3; // 服务端可动态调整，便于集中变更频率
+  int32 collect_interval_sec = 4;
+  string config_version = 5;        // 配置版本号，探针据此判断是否需要拉取新配置
+}
+
+// 采集数据上报。断网补传必须携带 dedup_key，网关以唯一约束去重（FR-CE-12 / IR-09）。
+message ReportRequest {
+  string probe_id = 1;
+  string credential = 2;
+  string task_id = 3;               // 任务标识，无任务标识不入库（FR-CE-04）
+  string target_id = 4;             // 目标资产标识
+  string collect_type = 5;          // 采集类型：metric/log/topology/process
+  string payload = 6;               // 采集结果主体（序列化后内容），解析失败时保留原始片段
+  string dedup_key = 7;             // 幂等键：probe_id + task_id + 采集时刻，落唯一约束
+  int64 collected_at = 8;           // 采集时刻（UTC 毫秒）
+  bool from_cache = 9;              // 是否来自断网缓存补传，便于统计补传量
+  string batch_id = 10;             // 批次标识，批量与灰度场景使用（FR-CE-05）
+}
+
+message ReportResponse {
+  bool accepted = 1;                // 是否受理；已存在同 dedup_key 视为成功（幂等）
+  bool duplicated = 2;              // 是否命中幂等（重复投递）
+  string message = 3;               // 拒绝原因或提示
+}
+
+// 离线通知：网关内部事件，用于触发 FR-CE-08 的离线告警一次。
+// 同一探针同一离线周期只通知一次，恢复在线后重置。
+message OfflineEvent {
+  string probe_id = 1;
+  string hostname = 2;
+  string group_name = 3;
+  int64 last_heartbeat_at = 4;
+  int64 detected_at = 5;
+}
+
+service AgentGateway {
+  // 探针注册：密钥认证失败必须拒绝，并记审计（FR-CE-07）
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+  // 心跳：周期与离线阈值由服务端下发（FR-CE-08）
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  // 上报：按 dedup_key 幂等（FR-CE-12）
+  rpc Report(ReportRequest) returns (ReportResponse);
+}

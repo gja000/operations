@@ -1,0 +1,26 @@
+Name: zmonit-gateway
+ListenOn: 0.0.0.0:9090
+Mode: dev
+
+# --- 数据源：敏感项一律环境变量注入，仓库内不出现明文口令（AGENTS.md §0.10 / G-17） ---
+# MYSQL_DSN 形如 user:pass@tcp(host:3306)/operations?parseTime=true&loc=UTC&time_zone=%27%2B00%3A00%27
+DataSource: ""
+# 探针密钥哈希的盐值，由 PROBE_KEY_PEPPER 注入；缺失则拒绝启动（禁止用默认值兜底）
+ProbeKeyPepper: ""
+
+# --- 策略参数（全部配置化，禁止硬编码，AGENTS.md §0.11 ①） ---
+HeartbeatIntervalSec: 30     # 下发给探针的心跳周期
+CollectIntervalSec: 60       # 下发给探针的采集周期
+OfflineThresholdSec: 90      # 离线判定阈值：超过该时长无心跳即判离线
+CredentialTTLSec: 3600       # 短期凭据有效期，到期必须重新注册
+OfflineScanIntervalSec: 15   # 离线扫描周期
+MaxPayloadBytes: 1048576     # 单次上报载荷上限，超出拒收
+
+# --- 探针注册白名单（引导用） ---
+# probeId -> sha256(pepper + probeKey) 的十六进制摘要。
+# 生产环境应由管理端写入 ce_probe 表，本段仅用于 P2 阶段把链路跑通。
+AuthorizedProbes: {}
+
+# --- 注册发现 ---
+# 本阶段不接 Nacos：开发机处于 NAT 之后，注册上报内网 IP 对外不可达（ASM-012 待确认）。
+# 部署形态确认后在此开启 Nacos 注册，禁止在代码中写死地址。
