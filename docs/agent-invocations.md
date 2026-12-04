@@ -232,3 +232,107 @@ IR-01~12 通过 12/12。重点：IR-10 由「仅角色」修正为「角色 + �
 1. `probe-demo-0002` 作为演示数据保留在 `ce_probe`，但其密钥随临时文件销毁，无法再心跳，将在离线阈值后长期显示离线；如需在线演示应重新注册（`probecheck -probe <后缀> -key <新密钥> -ip 10.20.3.11 -hostname trade-app-01`）。
 2. 本次验证基于现有库的 5 条资产样例；ASM-014 提到的「可见资产 >2000 台」超限分支未构造数据验证，仅代码路径存在显式报错。
 3. 探针与资产仍按 IP 关联（ASM-014 待确认），未验证 DHCP 变更场景。
+
+---
+
+### [INV-DEV-20261204-07] P4 告警环节落地：收敛四步 + P0-P4 分级 + 通知 + 自动成单
+
+- 触发场景：七要素之二①实现 FR / ③改造核心链路（告警→成单）
+- 目标 FR：FR-OM-06（告警规则）、FR-OM-07（告警分级）、FR-OM-08（告警收敛）、FR-OM-09（通知派单）、FR-OM-10（告警成单）；输入侧接 FR-CE-08 探针离线事件
+- 需求依据（原文已核对桌面 `ZMONIT一体化运维平台_需求文档.md`）：
+  - §5.4 环节三：规则匹配 → P0-P4 分级 → 收敛降噪 → 通知 → 自动成单；告警须携带来源资产、指标、阈值、级别、时间
+  - §7.1：P0 立即(≤5min)/电话+IM+短信/立即升级；P1 ≤15min/电话+IM/30min；P2 ≤30min/IM+短信/1h；P3 ≤2h/IM/4h；P4 ≤24h/站内/不强制
+  - §7.6：同源去重（同一资产同一指标）→ 时间窗合并 → 依赖抑制（上游抑制下游）→ 维护窗口静默；**收敛后方可对外通知与成单**
+  - §8.1：告警触发到通知端到端 ≤1 分钟
+- 输入完整性：FR 编号（是）/ 章节（是）/ 端与模块（OM·告警中心；CE·事件源）/ 代码落点（proto、gateway、cmdb、web、db/ddl）/ 假设编号（ASM-015 新增）
+- 假设变动：**新增 ASM-015**（依赖抑制的拓扑跨栈通道未定）；沿用 ASM-005（时限）、ASM-006（渠道服务商）、ASM-014（探针与资产按 IP 关联）
+
+**一、属主与跨栈设计**
+
+| 数据 | 属主 | 理由 |
+|---|---|---|
+| `alert` / `alert_rule` / `alert_maintenance_window` | Go 采集网关 | §0.9 明确「告警收敛」属框架 A 责任范围 |
+| `ticket` / `notify_message` | Java（Spring Cloud） | §0.9 工单与通知适配属框架 B |
+
+跨栈通道：Java 经 gRPC 只读 `ListAlerts/GetAlert/AlertStats/ListPendingAlerts`，
+并经 `MarkAlertNotified`（0→1）/`MarkAlertTicketed`（1→2）两个受控动作回写状态。
+**未引入 RocketMQ**（本机无 broker），改用「Java 定时拉取 + 幂等推进」，扫描间隔 10s 满足 ≤1 分钟，
+已登记为待替换项，未突破「alert 表只由 Go 写入」的属主边界。
+
+**二、收敛实现（§7.6 四步）**
+
+1. 同源去重：`dedup_key = source_type:source_id:metric`
+2. 时间窗合并：`window_start` 按规则 `window_sec` 对齐，唯一键 `uk_dedup_window(dedup_key, window_start)` 保证同窗只有一条，重复投递走累加 `occur_count`
+3. 依赖抑制：实现「同源更高级别活跃告警抑制低级别衍生告警」；**拓扑级抑制未实现**（依赖 ASM-015）
+4. 维护窗口静默：查 `alert_maintenance_window`，命中则落 `status=4` 且不外发
+
+被抑制/静默的告警同样入库并带 `suppress_reason`，可在告警中心回溯，不是静默丢弃。
+
+**三、分级与通知**
+
+- 级别由 `alert_rule` 决定，规则缺失时**拒绝上报**（`FailedPrecondition`），代码内无兜底级别（ASM-005）
+- 级别-渠道映射配置化：`zmonit.alert.channels`（p0..p4），默认按 §7.1
+- 渠道实现走 `NotifyChannel` 接口，当前只注册 `INBOX`（站内消息落 `notify_message`）；
+  电话/IM/短信因 ASM-006 未定无实现，未接入时显式告警而非静默跳过
+- **降级兜底**：§7.1 中 P0-P3 不含站内消息，若全部配置渠道未送达则强制降级站内并记 `INBOX`，
+  否则会出现「收敛了、成单了、却没人收到」；开关 `zmonit.alert.fallback-inbox`
+
+**四、成单**
+
+Java 定时扫描 `status IN (0,1)` → 已通知则直接补偿成单、未通知则先通知 → 建 `ticket`（状态 `PENDING_DISPATCH`，完整状态机留 P5）
+→ 回写 `MarkAlertTicketed`。工单经 `cmdb_ci.ip` 关联资产并冗余 `dept_id/biz_id/idc_id`（IR-10）。
+
+**五、验证证据（真实数据，非造数）**
+
+`cmd/alertcheck` 7 项全通过：
+
+| 场景 | 结果 |
+|---|---|
+| 首次上报新增告警 | `AL20261204-000001 level=P2 merged=false` |
+| 分级取自规则表 | offline → P2，与 `alert_rule` 一致 |
+| 重复上报合并不新增 | 同一 alert_no，`merged=true` |
+| 合并计数累加 | `occur_count=2` |
+| 规则缺失被拒 | `FailedPrecondition 未配置该指标的分级规则` |
+| P0 事件未被抑制 | `level=P0 suppressed=false` |
+| 同源高等级抑制低级别 | `suppressed=true reason=HIGHER_LEVEL_ACTIVE` |
+
+端到端（Java 定时任务驱动）：
+
+| 项 | 结果 |
+|---|---|
+| P0 → 通知 → 成单 | `AL...000003` → `notify_channels=INBOX` → `TK...000001` |
+| P2 → 通知 → 成单 | `AL...000001`（合并 2 次）→ `TK...000002` |
+| 被抑制不通知不成单 | `AL...000004 status=3`，无 ticket（**IR-01 生效**） |
+| 站内消息落地 | 2 条告警 × 2 角色 = 4 条 `notify_message` |
+| 重复扫描幂等 | 连续两次手动扫描 `scanned=0`，工单仍 2 张、消息仍 4 条 |
+| 数据范围（admin vs ops01） | admin `total=6`；ops01 `total=3`（仅 10.20.3.11），范围外 `192.168.99.99` 被过滤 |
+| 越权详情 | ops01 查范围外告警 → `404`；查授权告警 → 返回阈值/工单号/通知渠道 |
+| 无权限账号 | `auditor01`（无 alert:view）→ `403` |
+
+**六、过程中修复的两个真实缺陷**
+
+1. 依赖抑制的判定基准错误：原用事件自报时间 `occurAt - window` 计算查询下界，补报历史事件时查不到当前活跃的高等级告警，导致抑制失效。改为以「当下」为基准（`now - window`）。首次自检即为 FAIL，修复后 PASS。
+2. 通知静默丢失：P0-P3 在 §7.1 中不含站内消息，而电话/短信/IM 在 ASM-006 确认前无实现，实测通知渠道全为 `NONE`。已加降级兜底至站内消息，避免「有告警无通知」。
+
+**七、铁律自检**：IR-01~12 通过 12/12。重点：
+IR-01 抑制/静默告警被排除在成单扫描之外（`status IN (0,1)` 才可成单）；
+IR-02 级别-渠道-升级策略全部配置化，无硬编码；
+IR-09 幂等由 `uk_dedup_window` + `uk_source` + 状态前置条件三重保证；
+IR-10 告警列表与详情均按来源 IP 换算数据范围。
+
+**八、产出**
+
+`proto/ce/v1/alert_query.proto`、`api/ce/v1/alert_query*.pb.go`、`db/ddl/V1.3__alert_core.sql`、
+`zmonit-gateway/{internal/store/alert.go, internal/logic/alert.go, internal/server/alertqueryserver.go, internal/watchdog/alert_notifier.go, gateway.go, cmd/alertcheck}`、
+`zmonit-cmdb/{ce/AlertQueryClient, service/AlertService, service/TicketService, repo/TicketRepository, api/AlertController, config/AlertSchedulingConfig, notify/*, pom.xml, application.yml}`、
+`web/{api/alert.js, views/om/AlertCenter.vue, router/index.js, layouts/OmLayout.vue, views/om/Workbench.vue}`、
+`docs/assumptions.md`、`AGENTS.md`
+
+**九、遗留**
+
+1. **ASM-015**：拓扑级依赖抑制未实现，当前只有同源降噪；补齐前不得宣称「依赖抑制已完成」。
+2. 跨栈异步未接 RocketMQ，暂用定时拉取（10s），是延迟与空转的折中。
+3. ASM-006 未定：电话/IM/短信均无实现，P0-P3 实际只走站内降级；接入真实渠道后应关闭 `fallback-inbox`。
+4. 升级策略（P0 立即、P1 30min 等未响应升级）本次只落了级别与渠道，**未实现超时升级判定**，属 P5 SLA 范围。
+5. 工单仅落 `PENDING_DISPATCH`，派单四要素与状态机属 P5。
+6. P3 监控观测仍为空，告警数据源目前只有探针离线与自检注入，指标阈值类规则（CPU/连接数）缺真实上报。

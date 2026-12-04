@@ -52,6 +52,12 @@ const routes = [
         component: () => import('@/views/om/OmProbes.vue'),
         meta: { title: '探针台账', permission: 'cmdb:view' },
       },
+      {
+        path: 'alerts',
+        name: 'om-alerts',
+        component: () => import('@/views/om/AlertCenter.vue'),
+        meta: { title: '告警中心', permission: 'alert:view' },
+      },
     ],
   },
 

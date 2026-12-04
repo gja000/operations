@@ -12,6 +12,7 @@ const allMenus = [
   { path: '/om/workbench', label: '工作台', code: null },
   { path: '/om/cmdb', label: '资产 CMDB', code: 'cmdb:view' },
   { path: '/om/probes', label: '探针台账', code: 'cmdb:view' },
+  { path: '/om/alerts', label: '告警中心', code: 'alert:view' },
 ]
 
 // 菜单可见性由后端下发的权限码决定；后端仍会对每次请求二次校验（G-20）

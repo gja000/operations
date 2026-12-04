@@ -273,6 +273,36 @@ public class AssetRepository {
         }
     }
 
+    /** 资产归属摘要，供告警成单时冗余数据范围字段（IR-10） */
+    public record AssetRef(String ciNo, String name, Long deptId, Long bizId, Long idcId) {
+    }
+
+    /**
+     * 按 IP 查资产归属。
+     *
+     * <p>告警来自探针，只带 IP 与 probe_id，成单需要资产的 ci_no 与组织归属；
+     * 该映射由本服务（CMDB 属主）提供，采集网关不感知台账结构。</p>
+     */
+    public Optional<AssetRef> findByIp(String ip) {
+        if (ip == null || ip.isBlank()) {
+            return Optional.empty();
+        }
+        List<AssetRef> list = jdbc.query("""
+                        SELECT c.ci_no, c.name, c.dept_id, c.biz_id, c.idc_id
+                          FROM cmdb_ci c
+                         WHERE c.ip = ?
+                         ORDER BY c.id ASC
+                         LIMIT 1""",
+                (rs, i) -> new AssetRef(
+                        rs.getString("ci_no"),
+                        rs.getString("name"),
+                        rs.getObject("dept_id", Long.class),
+                        rs.getObject("biz_id", Long.class),
+                        rs.getObject("idc_id", Long.class)),
+                ip);
+        return list.stream().findFirst();
+    }
+
     /**
      * 授权范围内可承载探针的资产 IP（去重、排除空 IP）。
      *

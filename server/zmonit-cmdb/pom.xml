@@ -126,6 +126,8 @@
                     <protoSourceRoot>${project.basedir}/../../proto</protoSourceRoot>
                     <includes>
                         <include>ce/v1/probe_query.proto</include>
+                        <!-- P4 告警：Java 作为 gRPC 客户端读取告警并回写通知/成单状态 -->
+                        <include>ce/v1/alert_query.proto</include>
                     </includes>
                     <protocArtifact>com.google.protobuf:protoc:${protobuf.version}:exe:${os.detected.classifier}</protocArtifact>
                     <pluginId>grpc-java</pluginId>

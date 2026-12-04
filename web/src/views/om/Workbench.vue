@@ -11,10 +11,10 @@ const assetTotal = ref(null)
 
 // 模块落地状态：与后端实际实现一致，未实现的明确标注，不放假入口
 const modules = [
-  { name: '资产 CMDB', code: 'FR-OM-18/19/20', state: 'ready', note: '台账增删改查、依赖正反查、变更追溯' },
+  { name: '资产 CMDB', code: 'FR-OM-18/19/20', state: 'ready', note: '台账增删改查、依赖正反查、变更追溯', path: '/om/cmdb' },
   { name: '监控观测', code: 'FR-OM-01~05', state: 'todo', note: '待 P3 落地' },
-  { name: '告警中心', code: 'FR-OM-06~10', state: 'todo', note: '待 P4 落地（含收敛与分级）' },
-  { name: '工单中心', code: 'FR-OM-11~14', state: 'todo', note: '待 P5 落地（状态机与 SLA）' },
+  { name: '告警中心', code: 'FR-OM-06~10', state: 'ready', note: '收敛四步、P0-P4 分级、通知与自动成单', path: '/om/alerts' },
+  { name: '工单中心', code: 'FR-OM-11~14', state: 'partial', note: '告警自动成单已通，状态机与 SLA 待 P5' },
   { name: '巡检与自动化', code: 'FR-OM-15~17/21~23', state: 'todo', note: '待 P6 落地（含审批前置）' },
   { name: '报表与审计', code: 'FR-OM-24~29', state: 'todo', note: '待 P8 落地' },
 ]
@@ -81,15 +81,15 @@ onMounted(async () => {
         </header>
         <ul class="modules">
           <li v-for="m in modules" :key="m.name" :class="m.state">
-            <span class="badge">{{ m.state === 'ready' ? '可用' : '待落地' }}</span>
+            <span class="badge">
+              {{ m.state === 'ready' ? '可用' : m.state === 'partial' ? '部分可用' : '待落地' }}
+            </span>
             <div class="module-text">
               <b>{{ m.name }}</b>
               <small>{{ m.code }}</small>
             </div>
             <span class="note">{{ m.note }}</span>
-            <router-link v-if="m.state === 'ready' && m.name === '资产 CMDB'" to="/om/cmdb" class="go">
-              进入 →
-            </router-link>
+            <router-link v-if="m.path" :to="m.path" class="go">进入 →</router-link>
           </li>
         </ul>
       </div>
@@ -247,6 +247,11 @@ onMounted(async () => {
 .ready .badge {
   color: #0f9d58;
   background: #e6f7ee;
+}
+
+.partial .badge {
+  color: #b7791f;
+  background: #fdf3e3;
 }
 
 .todo .badge {

@@ -48,6 +48,7 @@ func main() {
 
 	gateway := logic.NewGateway(c, st)
 	probeQuery := logic.NewProbeQuery(c, st)
+	alerts := logic.NewAlert(st, c.DefaultPageSize, c.ProbeQueryMaxPageSize)
 
 	srv := zrpc.MustNewServer(c.RpcServerConf, func(grpcServer *grpc.Server) {
 		// 探针接入服务（对外，mTLS）
@@ -55,13 +56,15 @@ func main() {
 		// 探针对内查询服务（供 OM/CE 管理端经 gRPC 读取，Java 侧不直连 ce_probe）
 		// 生产应拆分为独立端口并只在内网暴露，当前开发期同端口注册。
 		cev1.RegisterProbeQueryServer(grpcServer, server.NewProbeQueryServer(probeQuery))
+		// 告警服务（P4）：alert 表属主在本网关，Java 工单侧经 gRPC 读取与回写状态
+		cev1.RegisterAlertQueryServer(grpcServer, server.NewAlertQueryServer(alerts))
 	})
 	defer srv.Stop()
 
-	// 离线看门狗：心跳缺失产生离线告警（FR-CE-08）
+	// 离线看门狗：心跳缺失产生离线事件，经告警收敛链路决定是否通知与成单（FR-CE-08 / IR-01）
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go watchdog.New(c, st, watchdog.LogNotifier{}).Start(ctx)
+	go watchdog.New(c, st, watchdog.NewAlertNotifier(c, alerts)).Start(ctx)
 
 	logx.Infof("采集网关启动 listen=%s", c.ListenOn)
 	srv.Start()
