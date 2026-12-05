@@ -425,3 +425,83 @@ IR-10 告警列表与详情均按来源 IP 换算数据范围。
 2. 抑制观察窗沿用 `alert_rule.window_sec`，未单独配置「上游恢复后下游告警滞后」的更长窗口，待需求方确认。
 3. 双向 TLS 证书体系待 ASM-011，当前仅开发期明文可用。
 4. 跨栈异步仍未接 RocketMQ；将来引入时只作为「拓扑变更触发提前刷新」的加速，全量拉取接口保留为唯一真源获取方式。
+
+---
+
+### [INV-DEVGUARD-20261205-01] P2 补齐：探针指令下发通道落地前的开发期约束检查
+
+- 触发方式：自动（命中「新建或修改 `.go`/`.proto`/`.sql`」「涉及脚本执行与指令下发」「涉及 FR-CE-04/05/06/09」）
+- 变更范围：`proto/ce/v1/agent.proto`、`api/ce/v1/agent*.pb.go`、`db/ddl/V1.5__ce_task.sql`、`server/zmonit-gateway/{internal/store/task.go, internal/logic/task.go, internal/logic/crypto.go, internal/server/agentserver.go, internal/watchdog/task_reclaimer.go, internal/config/config.go, gateway.go, etc/gateway.yaml, cmd/taskcheck}`、`docs/adr/ADR-002-ce-task-channel.md`　　所属端：CE　　　FR：FR-CE-04/05/06/09
+- 所属栈：Go（采集网关，框架 A），同栈改动，无跨栈通道变更　　假设状态：ASM-002（报文规范未定稿，本次只增字段与 RPC，仍按草案处理）；ASM-011（mTLS 证书体系待确认）
+- IR 扫描结果：12/12 通过
+  - IR-04：`SCRIPT` 任务类型在建任务阶段即拒绝（`FailedPrecondition`），不做「先能跑再补审批」；审批前置属 P6
+  - IR-09：任务以 `task_id` 唯一键幂等；领取与回收均为带条件的单条 `UPDATE`，并发下只有一条 `RowsAffected=1`；终态重复 Ack 返回 `duplicated=true` 而非报错；事件以 `event_key` 唯一键幂等
+  - IR-12：仅 CE 侧改动，不涉及跨端调用；`Report`/`ProbeQuery` 契约未变
+- 专项结果：分级 n/a（P4 已验） | 状态机 ok（任务 0→1→3/4，1→0 回收，1→5 放弃，非法迁移拒绝） | 收敛成单 n/a | 审批 ok（SCRIPT 已封堵） | 审计 n/a（P8）
+- 双栈与通道：Go 同栈；未新增跨栈调用；未引入 MQ
+- 配置化与假设隔离：轮询周期、单次领取数、租约时长、回收周期、最大下发次数、事件批量上限全部配置化；租约 <= 轮询周期×2 时拒绝启动（防反复重投）
+- 结论：pass　　必改项：无
+- 完成标准达成：FR 与端确认（是）；IR 逐条结论（是）；五类实现（状态机/审批适用项符合）；参数配置化（是）；双栈合规（是）；基线外组件为零（是）；假设隔离（是）；记录落盘（本条）
+- 遗留风险：探针本体尚未实现（第二批），当前通道由自检工具驱动验证；ASM-002 未定稿，proto 仍为草案状态
+
+---
+
+### [INV-DEV-20261205-01] P2 补齐（第一批）：任务通道、租约仲裁与探针事件留痕
+
+- 触发场景：七要素之二④（新增接口、数据表、定时任务、指令通道）
+- 目标 FR：FR-CE-04 任务执行、FR-CE-05 批量与灰度、FR-CE-06 自愈记录、FR-CE-09 远程升级（通道侧）
+- 需求依据：需求文档 §5.2 采集链路、§5.3 巡检与自动化下发、§8.3 传输安全；AGENTS.md §0.8 CE 任务执行 / 探针管理 / 安全与缓存
+- 输入完整性：FR 编号（有）/ 章节（有）/ 端与模块（CE·任务通道）/ 代码落点（proto、gateway、db/ddl）/ 假设编号（ASM-002、ASM-011）
+- 假设变动：无新增；沿用 ASM-002（报文草案）
+- 影响面：端 CE；模块 采集网关、探针本体（后续）；数据实体 新增 `ce_task` / `ce_agent_event`；下游 P6 巡检与自动化将复用本通道（`INSPECT` 类型已预留）
+
+**一、通道选型（ADR-002）**
+
+探针主动轮询 `PullTasks` 领取任务 + `AckTask` 回报结果，任务带租约 `lease_expire_at`。
+否决 server-streaming：多网关实例下需要会话亲和或分布式锁才能避免重复下发，复杂度和故障面明显更大；
+而 5 秒轮询延迟对巡检与自愈完全够用。否决心跳捎带：响应体会随任务数膨胀，升级包无法携带。
+
+**二、状态机与并发仲裁**
+
+`0 待执行 → 1 已领取 → 3 成功 / 4 失败`，`1 → 0` 租约回收，`1 → 5` 超次数放弃。
+领取与回收都是带 `status` 条件的单条 `UPDATE`，不依赖应用层锁、不使用 `FOR UPDATE`（方言相关，
+ASM-009 多库未决）；并发下只有一条 `RowsAffected=1` 完成抢占。
+
+**三、幂等（IR-09）**
+
+- `ce_task.task_id` 唯一键：重复建任务不产生重复行
+- 终态重复 Ack 返回 `duplicated=true`，探针无需重试
+- `ce_agent_event.event_key` 唯一键：事件重复上报幂等
+- 结果数据仍走既有 `Report` 的 `dedup_key`，与任务通道互补
+
+**四、IR-04 约束落地**
+
+`SCRIPT` 类型在建任务阶段直接拒绝（`FailedPrecondition`，提示需审批前置），
+而不是「先跑通再补审批」——后者会在 P6 变成既成事实。
+
+**五、改动文件**
+
+`proto/ce/v1/agent.proto`（新增 `PullTasks`/`AckTask`/`ReportEvents` 与 `TaskSpec`/`AgentEvent`，只增不改）、
+`api/ce/v1/agent*.pb.go`（重新生成）、`db/ddl/V1.5__ce_task.sql`、
+`zmonit-gateway/{internal/store/task.go, internal/logic/task.go, internal/logic/crypto.go(导出摘要算法供自检), internal/server/agentserver.go, internal/watchdog/task_reclaimer.go, internal/config/config.go, gateway.go, etc/gateway.yaml, cmd/taskcheck/main.go}`、
+`docs/adr/ADR-002-ce-task-channel.md`
+
+**六、自测结论**
+
+`cmd/taskcheck` 15/15 通过（真实 gRPC + 真实 MySQL，无桩数据）：
+- 建 COLLECT 任务成功；SCRIPT 类型被拒（`FailedPrecondition`）
+- 错误凭据领取被拒（`Unauthenticated`）
+- 领取成功且 `attempt=1`、带租约；租约内重复领取不再返回；跨探针不可见
+- 租约过期回收后任务退回待执行，`attempt` 保持 1；再次领取 `attempt=2`
+- Ack 成功落 `status=3`；重复 Ack 返回 `duplicated=true`；跨探针 Ack 返回 `NotFound`
+- 事件上报落库，重复上报 `duplicated=1`；未知事件类型被拒
+- `max_attempt=1` 的任务超租约后置放弃 `status=5`、`error_code=LEASE_EXPIRED`
+
+回归：`cmd/alertcheck` 全量通过（告警收敛与拓扑级抑制未受影响）。
+
+**七、遗留**
+
+1. **探针本体未实现**（第二批）：采集、断网缓存补传、指令执行、升级回退、自愈，均在 `server/zmonit-agent` 落地
+2. 长任务续租（状态 2 的主动续租 RPC）只预留未实现；出现分钟级以上脚本任务时需补 `RenewLease`
+3. 任务优先级仅数值排序，未做抢占（高优先级任务不中断正在执行的低优先级任务）
+4. 建任务暂只提供网关内部入口，未开对外 HTTP 接口（无界面需求，P3/P6 接入时再定）

@@ -93,6 +93,9 @@ func main() {
 	// 离线看门狗：心跳缺失产生离线事件，经告警收敛链路决定是否通知与成单（FR-CE-08 / IR-01）
 	go watchdog.New(c, st, watchdog.NewAlertNotifier(c, alerts)).Start(ctx)
 
+	// 任务租约回收（FR-CE-04，ADR-002）：超租约任务退回待执行，超次数置放弃
+	go watchdog.NewTaskReclaimer(c, st).Start(ctx)
+
 	logx.Infof("采集网关启动 listen=%s", c.ListenOn)
 	srv.Start()
 }

@@ -20,6 +20,18 @@ MaxPayloadBytes: 1048576     # 单次上报载荷上限，超出拒收
 DefaultPageSize: 20          # 未指定时每页条数
 ProbeQueryMaxPageSize: 100   # 单页硬上限，超出按此截断
 
+# --- 任务通道（FR-CE-04/05/09，选型见 docs/adr/ADR-002-ce-task-channel.md） ---
+# 探针主动轮询领取任务，任务带租约；超租约回收重投，超次数置放弃。
+# 租约必须显著大于轮询周期，否则任务刚领取就过期会被反复重投（启动时强校验）。
+TaskPollIntervalSec: 5       # 下发给探针的轮询周期
+TaskPullDefault: 10          # 单次领取默认条数
+TaskPullMax: 50              # 单次领取硬上限
+TaskLeaseSec: 60             # 任务租约时长
+TaskReclaimIntervalSec: 15   # 租约回收扫描周期
+TaskMaxAttemptDefault: 3     # 默认最大下发次数，超过置放弃
+TaskReclaimBatch: 200        # 单轮回收上限
+AgentEventBatchMax: 50       # 单次事件上报条数上限（自愈/淘汰/升级留痕）
+
 # --- 探针注册白名单（引导用） ---
 # probeId -> sha256(pepper + probeKey) 的十六进制摘要。
 # 生产环境应由管理端写入 ce_probe 表，本段仅用于 P2 阶段把链路跑通。

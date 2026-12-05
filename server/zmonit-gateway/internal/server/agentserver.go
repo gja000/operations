@@ -30,3 +30,15 @@ func (s *AgentGatewayServer) Heartbeat(ctx context.Context, req *cev1.HeartbeatR
 func (s *AgentGatewayServer) Report(ctx context.Context, req *cev1.ReportRequest) (*cev1.ReportResponse, error) {
 	return s.gateway.Report(ctx, req)
 }
+
+func (s *AgentGatewayServer) PullTasks(ctx context.Context, req *cev1.PullTasksRequest) (*cev1.PullTasksResponse, error) {
+	return s.gateway.PullTasks(ctx, req)
+}
+
+func (s *AgentGatewayServer) AckTask(ctx context.Context, req *cev1.AckTaskRequest) (*cev1.AckTaskResponse, error) {
+	return s.gateway.AckTask(ctx, req)
+}
+
+func (s *AgentGatewayServer) ReportEvents(ctx context.Context, req *cev1.ReportEventsRequest) (*cev1.ReportEventsResponse, error) {
+	return s.gateway.ReportEvents(ctx, req)
+}

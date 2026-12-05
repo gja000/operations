@@ -639,6 +639,681 @@ func (x *OfflineEvent) GetDetectedAt() int64 {
 	return 0
 }
 
+// 任务类型取值为字符串而非枚举：新增类型时不必改协议版本，且与 collect_type 风格一致。
+//
+//	COLLECT   周期/临时采集（FR-CE-01/02）
+//	INSPECT   巡检项执行（FR-OM-15，入口在 P6）
+//	SELF_HEAL 自愈动作（FR-CE-06）
+//	UPGRADE   远程升级（FR-CE-09）
+//	SCRIPT    脚本执行：**当前不实现**，FR-OM-22/23 要求审批前置（IR-04），属 P6
+//
+// 任务必须可重入：租约过期会重投，执行侧不得依赖「只执行一次」。
+type TaskSpec struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`                         // 任务标识，全局唯一，结果按此关联（FR-CE-04）
+	TaskType      string                 `protobuf:"bytes,2,opt,name=task_type,json=taskType,proto3" json:"task_type,omitempty"`                   // 见上方类型说明
+	TargetId      string                 `protobuf:"bytes,3,opt,name=target_id,json=targetId,proto3" json:"target_id,omitempty"`                   // 目标资产标识，可为空（本机自愈等）
+	Params        string                 `protobuf:"bytes,4,opt,name=params,proto3" json:"params,omitempty"`                                       // 任务参数（JSON），不得包含任何密钥
+	BatchId       string                 `protobuf:"bytes,5,opt,name=batch_id,json=batchId,proto3" json:"batch_id,omitempty"`                      // 批次标识，批量与灰度场景（FR-CE-05）
+	Priority      int32                  `protobuf:"varint,6,opt,name=priority,proto3" json:"priority,omitempty"`                                  // 数值越小越先执行
+	LeaseExpireAt int64                  `protobuf:"varint,7,opt,name=lease_expire_at,json=leaseExpireAt,proto3" json:"lease_expire_at,omitempty"` // 租约到期（UTC 毫秒），到期未回报由网关回收
+	Attempt       int32                  `protobuf:"varint,8,opt,name=attempt,proto3" json:"attempt,omitempty"`                                    // 已下发次数，从 1 开始
+	DeadlineAt    int64                  `protobuf:"varint,9,opt,name=deadline_at,json=deadlineAt,proto3" json:"deadline_at,omitempty"`            // 任务级截止时间（UTC 毫秒），0 表示不限制
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TaskSpec) Reset() {
+	*x = TaskSpec{}
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TaskSpec) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TaskSpec) ProtoMessage() {}
+
+func (x *TaskSpec) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TaskSpec.ProtoReflect.Descriptor instead.
+func (*TaskSpec) Descriptor() ([]byte, []int) {
+	return file_proto_ce_v1_agent_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *TaskSpec) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *TaskSpec) GetTaskType() string {
+	if x != nil {
+		return x.TaskType
+	}
+	return ""
+}
+
+func (x *TaskSpec) GetTargetId() string {
+	if x != nil {
+		return x.TargetId
+	}
+	return ""
+}
+
+func (x *TaskSpec) GetParams() string {
+	if x != nil {
+		return x.Params
+	}
+	return ""
+}
+
+func (x *TaskSpec) GetBatchId() string {
+	if x != nil {
+		return x.BatchId
+	}
+	return ""
+}
+
+func (x *TaskSpec) GetPriority() int32 {
+	if x != nil {
+		return x.Priority
+	}
+	return 0
+}
+
+func (x *TaskSpec) GetLeaseExpireAt() int64 {
+	if x != nil {
+		return x.LeaseExpireAt
+	}
+	return 0
+}
+
+func (x *TaskSpec) GetAttempt() int32 {
+	if x != nil {
+		return x.Attempt
+	}
+	return 0
+}
+
+func (x *TaskSpec) GetDeadlineAt() int64 {
+	if x != nil {
+		return x.DeadlineAt
+	}
+	return 0
+}
+
+type PullTasksRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProbeId       string                 `protobuf:"bytes,1,opt,name=probe_id,json=probeId,proto3" json:"probe_id,omitempty"`
+	Credential    string                 `protobuf:"bytes,2,opt,name=credential,proto3" json:"credential,omitempty"`              // 注册时下发的短期凭据
+	MaxTasks      int32                  `protobuf:"varint,3,opt,name=max_tasks,json=maxTasks,proto3" json:"max_tasks,omitempty"` // 本次最多领取数量，0 用服务端默认；服务端另有硬上限
+	Nonce         string                 `protobuf:"bytes,4,opt,name=nonce,proto3" json:"nonce,omitempty"`                        // 一次性随机串（FR-CE-11）
+	ClientTs      int64                  `protobuf:"varint,5,opt,name=client_ts,json=clientTs,proto3" json:"client_ts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PullTasksRequest) Reset() {
+	*x = PullTasksRequest{}
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PullTasksRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PullTasksRequest) ProtoMessage() {}
+
+func (x *PullTasksRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PullTasksRequest.ProtoReflect.Descriptor instead.
+func (*PullTasksRequest) Descriptor() ([]byte, []int) {
+	return file_proto_ce_v1_agent_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *PullTasksRequest) GetProbeId() string {
+	if x != nil {
+		return x.ProbeId
+	}
+	return ""
+}
+
+func (x *PullTasksRequest) GetCredential() string {
+	if x != nil {
+		return x.Credential
+	}
+	return ""
+}
+
+func (x *PullTasksRequest) GetMaxTasks() int32 {
+	if x != nil {
+		return x.MaxTasks
+	}
+	return 0
+}
+
+func (x *PullTasksRequest) GetNonce() string {
+	if x != nil {
+		return x.Nonce
+	}
+	return ""
+}
+
+func (x *PullTasksRequest) GetClientTs() int64 {
+	if x != nil {
+		return x.ClientTs
+	}
+	return 0
+}
+
+type PullTasksResponse struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Accepted            bool                   `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	Tasks               []*TaskSpec            `protobuf:"bytes,2,rep,name=tasks,proto3" json:"tasks,omitempty"`
+	ServerTs            int64                  `protobuf:"varint,3,opt,name=server_ts,json=serverTs,proto3" json:"server_ts,omitempty"`
+	NextPollIntervalSec int32                  `protobuf:"varint,4,opt,name=next_poll_interval_sec,json=nextPollIntervalSec,proto3" json:"next_poll_interval_sec,omitempty"` // 服务端可动态调整轮询周期，探针不得自行固定
+	Message             string                 `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *PullTasksResponse) Reset() {
+	*x = PullTasksResponse{}
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PullTasksResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PullTasksResponse) ProtoMessage() {}
+
+func (x *PullTasksResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PullTasksResponse.ProtoReflect.Descriptor instead.
+func (*PullTasksResponse) Descriptor() ([]byte, []int) {
+	return file_proto_ce_v1_agent_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *PullTasksResponse) GetAccepted() bool {
+	if x != nil {
+		return x.Accepted
+	}
+	return false
+}
+
+func (x *PullTasksResponse) GetTasks() []*TaskSpec {
+	if x != nil {
+		return x.Tasks
+	}
+	return nil
+}
+
+func (x *PullTasksResponse) GetServerTs() int64 {
+	if x != nil {
+		return x.ServerTs
+	}
+	return 0
+}
+
+func (x *PullTasksResponse) GetNextPollIntervalSec() int32 {
+	if x != nil {
+		return x.NextPollIntervalSec
+	}
+	return 0
+}
+
+func (x *PullTasksResponse) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+type AckTaskRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProbeId       string                 `protobuf:"bytes,1,opt,name=probe_id,json=probeId,proto3" json:"probe_id,omitempty"`
+	Credential    string                 `protobuf:"bytes,2,opt,name=credential,proto3" json:"credential,omitempty"`
+	TaskId        string                 `protobuf:"bytes,3,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	Success       bool                   `protobuf:"varint,4,opt,name=success,proto3" json:"success,omitempty"`
+	ResultSummary string                 `protobuf:"bytes,5,opt,name=result_summary,json=resultSummary,proto3" json:"result_summary,omitempty"` // 结果摘要（落 ce_task.result_summary，超长截断）
+	ErrorCode     string                 `protobuf:"bytes,6,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`             // 失败时的错误分层码，如 TIMEOUT/UNSUPPORTED/EXEC_FAILED
+	FinishedAt    int64                  `protobuf:"varint,7,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`         // 执行完成时刻（UTC 毫秒）
+	Nonce         string                 `protobuf:"bytes,8,opt,name=nonce,proto3" json:"nonce,omitempty"`                                      // 防重放（FR-CE-11）
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AckTaskRequest) Reset() {
+	*x = AckTaskRequest{}
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AckTaskRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AckTaskRequest) ProtoMessage() {}
+
+func (x *AckTaskRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AckTaskRequest.ProtoReflect.Descriptor instead.
+func (*AckTaskRequest) Descriptor() ([]byte, []int) {
+	return file_proto_ce_v1_agent_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *AckTaskRequest) GetProbeId() string {
+	if x != nil {
+		return x.ProbeId
+	}
+	return ""
+}
+
+func (x *AckTaskRequest) GetCredential() string {
+	if x != nil {
+		return x.Credential
+	}
+	return ""
+}
+
+func (x *AckTaskRequest) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *AckTaskRequest) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
+func (x *AckTaskRequest) GetResultSummary() string {
+	if x != nil {
+		return x.ResultSummary
+	}
+	return ""
+}
+
+func (x *AckTaskRequest) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *AckTaskRequest) GetFinishedAt() int64 {
+	if x != nil {
+		return x.FinishedAt
+	}
+	return 0
+}
+
+func (x *AckTaskRequest) GetNonce() string {
+	if x != nil {
+		return x.Nonce
+	}
+	return ""
+}
+
+type AckTaskResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Accepted      bool                   `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	Duplicated    bool                   `protobuf:"varint,2,opt,name=duplicated,proto3" json:"duplicated,omitempty"` // 任务已是终态，本次回报幂等忽略
+	Message       string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AckTaskResponse) Reset() {
+	*x = AckTaskResponse{}
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AckTaskResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AckTaskResponse) ProtoMessage() {}
+
+func (x *AckTaskResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AckTaskResponse.ProtoReflect.Descriptor instead.
+func (*AckTaskResponse) Descriptor() ([]byte, []int) {
+	return file_proto_ce_v1_agent_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *AckTaskResponse) GetAccepted() bool {
+	if x != nil {
+		return x.Accepted
+	}
+	return false
+}
+
+func (x *AckTaskResponse) GetDuplicated() bool {
+	if x != nil {
+		return x.Duplicated
+	}
+	return false
+}
+
+func (x *AckTaskResponse) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+// 探针侧事件。与采集数据分开上报：事件是运维回溯用的低频数据，
+// 不与指标共用 collect_type，避免 P3 监控查询时被污染。
+type AgentEvent struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	EventKey         string                 `protobuf:"bytes,1,opt,name=event_key,json=eventKey,proto3" json:"event_key,omitempty"`                         // 探针生成的幂等键（如 probe_id+type+occurred_at 的摘要），必填
+	EventType        string                 `protobuf:"bytes,2,opt,name=event_type,json=eventType,proto3" json:"event_type,omitempty"`                      // SELF_HEAL 自愈 / CACHE_EVICT 缓存淘汰 / UPGRADE 升级
+	TriggerCondition string                 `protobuf:"bytes,3,opt,name=trigger_condition,json=triggerCondition,proto3" json:"trigger_condition,omitempty"` // 触发条件原文，如「磁盘使用率 92% ≥ 90%」（FR-CE-06 要求可溯）
+	Action           string                 `protobuf:"bytes,4,opt,name=action,proto3" json:"action,omitempty"`                                             // 实际执行的动作
+	Result           string                 `protobuf:"bytes,5,opt,name=result,proto3" json:"result,omitempty"`                                             // SUCCESS / FAILED / SKIPPED
+	Source           string                 `protobuf:"bytes,6,opt,name=source,proto3" json:"source,omitempty"`                                             // 触发来源：TASK / TIMER / THRESHOLD
+	TaskId           string                 `protobuf:"bytes,7,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`                               // 关联任务（如有）
+	Detail           string                 `protobuf:"bytes,8,opt,name=detail,proto3" json:"detail,omitempty"`                                             // 明细
+	OccurredAt       int64                  `protobuf:"varint,9,opt,name=occurred_at,json=occurredAt,proto3" json:"occurred_at,omitempty"`                  // 发生时刻（UTC 毫秒）
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *AgentEvent) Reset() {
+	*x = AgentEvent{}
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentEvent) ProtoMessage() {}
+
+func (x *AgentEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentEvent.ProtoReflect.Descriptor instead.
+func (*AgentEvent) Descriptor() ([]byte, []int) {
+	return file_proto_ce_v1_agent_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *AgentEvent) GetEventKey() string {
+	if x != nil {
+		return x.EventKey
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetEventType() string {
+	if x != nil {
+		return x.EventType
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetTriggerCondition() string {
+	if x != nil {
+		return x.TriggerCondition
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetResult() string {
+	if x != nil {
+		return x.Result
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
+}
+
+func (x *AgentEvent) GetOccurredAt() int64 {
+	if x != nil {
+		return x.OccurredAt
+	}
+	return 0
+}
+
+type ReportEventsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProbeId       string                 `protobuf:"bytes,1,opt,name=probe_id,json=probeId,proto3" json:"probe_id,omitempty"`
+	Credential    string                 `protobuf:"bytes,2,opt,name=credential,proto3" json:"credential,omitempty"`
+	Events        []*AgentEvent          `protobuf:"bytes,3,rep,name=events,proto3" json:"events,omitempty"` // 单次上限由服务端配置，超出拒收
+	Nonce         string                 `protobuf:"bytes,4,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportEventsRequest) Reset() {
+	*x = ReportEventsRequest{}
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportEventsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportEventsRequest) ProtoMessage() {}
+
+func (x *ReportEventsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportEventsRequest.ProtoReflect.Descriptor instead.
+func (*ReportEventsRequest) Descriptor() ([]byte, []int) {
+	return file_proto_ce_v1_agent_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *ReportEventsRequest) GetProbeId() string {
+	if x != nil {
+		return x.ProbeId
+	}
+	return ""
+}
+
+func (x *ReportEventsRequest) GetCredential() string {
+	if x != nil {
+		return x.Credential
+	}
+	return ""
+}
+
+func (x *ReportEventsRequest) GetEvents() []*AgentEvent {
+	if x != nil {
+		return x.Events
+	}
+	return nil
+}
+
+func (x *ReportEventsRequest) GetNonce() string {
+	if x != nil {
+		return x.Nonce
+	}
+	return ""
+}
+
+type ReportEventsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Accepted      bool                   `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	Recorded      int32                  `protobuf:"varint,2,opt,name=recorded,proto3" json:"recorded,omitempty"`     // 实际落库条数
+	Duplicated    int32                  `protobuf:"varint,3,opt,name=duplicated,proto3" json:"duplicated,omitempty"` // 幂等命中条数
+	Message       string                 `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportEventsResponse) Reset() {
+	*x = ReportEventsResponse{}
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportEventsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportEventsResponse) ProtoMessage() {}
+
+func (x *ReportEventsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_ce_v1_agent_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportEventsResponse.ProtoReflect.Descriptor instead.
+func (*ReportEventsResponse) Descriptor() ([]byte, []int) {
+	return file_proto_ce_v1_agent_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *ReportEventsResponse) GetAccepted() bool {
+	if x != nil {
+		return x.Accepted
+	}
+	return false
+}
+
+func (x *ReportEventsResponse) GetRecorded() int32 {
+	if x != nil {
+		return x.Recorded
+	}
+	return 0
+}
+
+func (x *ReportEventsResponse) GetDuplicated() int32 {
+	if x != nil {
+		return x.Duplicated
+	}
+	return 0
+}
+
+func (x *ReportEventsResponse) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
 var File_proto_ce_v1_agent_proto protoreflect.FileDescriptor
 
 const file_proto_ce_v1_agent_proto_rawDesc = "" +
@@ -712,11 +1387,85 @@ const file_proto_ce_v1_agent_proto_rawDesc = "" +
 	"group_name\x18\x03 \x01(\tR\tgroupName\x12*\n" +
 	"\x11last_heartbeat_at\x18\x04 \x01(\x03R\x0flastHeartbeatAt\x12\x1f\n" +
 	"\vdetected_at\x18\x05 \x01(\x03R\n" +
-	"detectedAt2\xc2\x01\n" +
+	"detectedAt\"\x8f\x02\n" +
+	"\bTaskSpec\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1b\n" +
+	"\ttask_type\x18\x02 \x01(\tR\btaskType\x12\x1b\n" +
+	"\ttarget_id\x18\x03 \x01(\tR\btargetId\x12\x16\n" +
+	"\x06params\x18\x04 \x01(\tR\x06params\x12\x19\n" +
+	"\bbatch_id\x18\x05 \x01(\tR\abatchId\x12\x1a\n" +
+	"\bpriority\x18\x06 \x01(\x05R\bpriority\x12&\n" +
+	"\x0flease_expire_at\x18\a \x01(\x03R\rleaseExpireAt\x12\x18\n" +
+	"\aattempt\x18\b \x01(\x05R\aattempt\x12\x1f\n" +
+	"\vdeadline_at\x18\t \x01(\x03R\n" +
+	"deadlineAt\"\x9d\x01\n" +
+	"\x10PullTasksRequest\x12\x19\n" +
+	"\bprobe_id\x18\x01 \x01(\tR\aprobeId\x12\x1e\n" +
+	"\n" +
+	"credential\x18\x02 \x01(\tR\n" +
+	"credential\x12\x1b\n" +
+	"\tmax_tasks\x18\x03 \x01(\x05R\bmaxTasks\x12\x14\n" +
+	"\x05nonce\x18\x04 \x01(\tR\x05nonce\x12\x1b\n" +
+	"\tclient_ts\x18\x05 \x01(\x03R\bclientTs\"\xc2\x01\n" +
+	"\x11PullTasksResponse\x12\x1a\n" +
+	"\baccepted\x18\x01 \x01(\bR\baccepted\x12%\n" +
+	"\x05tasks\x18\x02 \x03(\v2\x0f.ce.v1.TaskSpecR\x05tasks\x12\x1b\n" +
+	"\tserver_ts\x18\x03 \x01(\x03R\bserverTs\x123\n" +
+	"\x16next_poll_interval_sec\x18\x04 \x01(\x05R\x13nextPollIntervalSec\x12\x18\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\"\xfb\x01\n" +
+	"\x0eAckTaskRequest\x12\x19\n" +
+	"\bprobe_id\x18\x01 \x01(\tR\aprobeId\x12\x1e\n" +
+	"\n" +
+	"credential\x18\x02 \x01(\tR\n" +
+	"credential\x12\x17\n" +
+	"\atask_id\x18\x03 \x01(\tR\x06taskId\x12\x18\n" +
+	"\asuccess\x18\x04 \x01(\bR\asuccess\x12%\n" +
+	"\x0eresult_summary\x18\x05 \x01(\tR\rresultSummary\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x06 \x01(\tR\terrorCode\x12\x1f\n" +
+	"\vfinished_at\x18\a \x01(\x03R\n" +
+	"finishedAt\x12\x14\n" +
+	"\x05nonce\x18\b \x01(\tR\x05nonce\"g\n" +
+	"\x0fAckTaskResponse\x12\x1a\n" +
+	"\baccepted\x18\x01 \x01(\bR\baccepted\x12\x1e\n" +
+	"\n" +
+	"duplicated\x18\x02 \x01(\bR\n" +
+	"duplicated\x12\x18\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\"\x8f\x02\n" +
+	"\n" +
+	"AgentEvent\x12\x1b\n" +
+	"\tevent_key\x18\x01 \x01(\tR\beventKey\x12\x1d\n" +
+	"\n" +
+	"event_type\x18\x02 \x01(\tR\teventType\x12+\n" +
+	"\x11trigger_condition\x18\x03 \x01(\tR\x10triggerCondition\x12\x16\n" +
+	"\x06action\x18\x04 \x01(\tR\x06action\x12\x16\n" +
+	"\x06result\x18\x05 \x01(\tR\x06result\x12\x16\n" +
+	"\x06source\x18\x06 \x01(\tR\x06source\x12\x17\n" +
+	"\atask_id\x18\a \x01(\tR\x06taskId\x12\x16\n" +
+	"\x06detail\x18\b \x01(\tR\x06detail\x12\x1f\n" +
+	"\voccurred_at\x18\t \x01(\x03R\n" +
+	"occurredAt\"\x91\x01\n" +
+	"\x13ReportEventsRequest\x12\x19\n" +
+	"\bprobe_id\x18\x01 \x01(\tR\aprobeId\x12\x1e\n" +
+	"\n" +
+	"credential\x18\x02 \x01(\tR\n" +
+	"credential\x12)\n" +
+	"\x06events\x18\x03 \x03(\v2\x11.ce.v1.AgentEventR\x06events\x12\x14\n" +
+	"\x05nonce\x18\x04 \x01(\tR\x05nonce\"\x88\x01\n" +
+	"\x14ReportEventsResponse\x12\x1a\n" +
+	"\baccepted\x18\x01 \x01(\bR\baccepted\x12\x1a\n" +
+	"\brecorded\x18\x02 \x01(\x05R\brecorded\x12\x1e\n" +
+	"\n" +
+	"duplicated\x18\x03 \x01(\x05R\n" +
+	"duplicated\x12\x18\n" +
+	"\amessage\x18\x04 \x01(\tR\amessage2\x85\x03\n" +
 	"\fAgentGateway\x12;\n" +
 	"\bRegister\x12\x16.ce.v1.RegisterRequest\x1a\x17.ce.v1.RegisterResponse\x12>\n" +
 	"\tHeartbeat\x12\x17.ce.v1.HeartbeatRequest\x1a\x18.ce.v1.HeartbeatResponse\x125\n" +
-	"\x06Report\x12\x14.ce.v1.ReportRequest\x1a\x15.ce.v1.ReportResponseB-Z+github.com/gja000/operations/api/ce/v1;cev1b\x06proto3"
+	"\x06Report\x12\x14.ce.v1.ReportRequest\x1a\x15.ce.v1.ReportResponse\x12>\n" +
+	"\tPullTasks\x12\x17.ce.v1.PullTasksRequest\x1a\x18.ce.v1.PullTasksResponse\x128\n" +
+	"\aAckTask\x12\x15.ce.v1.AckTaskRequest\x1a\x16.ce.v1.AckTaskResponse\x12G\n" +
+	"\fReportEvents\x12\x1a.ce.v1.ReportEventsRequest\x1a\x1b.ce.v1.ReportEventsResponseB-Z+github.com/gja000/operations/api/ce/v1;cev1b\x06proto3"
 
 var (
 	file_proto_ce_v1_agent_proto_rawDescOnce sync.Once
@@ -730,30 +1479,46 @@ func file_proto_ce_v1_agent_proto_rawDescGZIP() []byte {
 	return file_proto_ce_v1_agent_proto_rawDescData
 }
 
-var file_proto_ce_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_proto_ce_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_proto_ce_v1_agent_proto_goTypes = []any{
-	(*RegisterRequest)(nil),   // 0: ce.v1.RegisterRequest
-	(*RegisterResponse)(nil),  // 1: ce.v1.RegisterResponse
-	(*HeartbeatRequest)(nil),  // 2: ce.v1.HeartbeatRequest
-	(*HeartbeatResponse)(nil), // 3: ce.v1.HeartbeatResponse
-	(*ReportRequest)(nil),     // 4: ce.v1.ReportRequest
-	(*ReportResponse)(nil),    // 5: ce.v1.ReportResponse
-	(*OfflineEvent)(nil),      // 6: ce.v1.OfflineEvent
-	nil,                       // 7: ce.v1.RegisterRequest.TagsEntry
+	(*RegisterRequest)(nil),      // 0: ce.v1.RegisterRequest
+	(*RegisterResponse)(nil),     // 1: ce.v1.RegisterResponse
+	(*HeartbeatRequest)(nil),     // 2: ce.v1.HeartbeatRequest
+	(*HeartbeatResponse)(nil),    // 3: ce.v1.HeartbeatResponse
+	(*ReportRequest)(nil),        // 4: ce.v1.ReportRequest
+	(*ReportResponse)(nil),       // 5: ce.v1.ReportResponse
+	(*OfflineEvent)(nil),         // 6: ce.v1.OfflineEvent
+	(*TaskSpec)(nil),             // 7: ce.v1.TaskSpec
+	(*PullTasksRequest)(nil),     // 8: ce.v1.PullTasksRequest
+	(*PullTasksResponse)(nil),    // 9: ce.v1.PullTasksResponse
+	(*AckTaskRequest)(nil),       // 10: ce.v1.AckTaskRequest
+	(*AckTaskResponse)(nil),      // 11: ce.v1.AckTaskResponse
+	(*AgentEvent)(nil),           // 12: ce.v1.AgentEvent
+	(*ReportEventsRequest)(nil),  // 13: ce.v1.ReportEventsRequest
+	(*ReportEventsResponse)(nil), // 14: ce.v1.ReportEventsResponse
+	nil,                          // 15: ce.v1.RegisterRequest.TagsEntry
 }
 var file_proto_ce_v1_agent_proto_depIdxs = []int32{
-	7, // 0: ce.v1.RegisterRequest.tags:type_name -> ce.v1.RegisterRequest.TagsEntry
-	0, // 1: ce.v1.AgentGateway.Register:input_type -> ce.v1.RegisterRequest
-	2, // 2: ce.v1.AgentGateway.Heartbeat:input_type -> ce.v1.HeartbeatRequest
-	4, // 3: ce.v1.AgentGateway.Report:input_type -> ce.v1.ReportRequest
-	1, // 4: ce.v1.AgentGateway.Register:output_type -> ce.v1.RegisterResponse
-	3, // 5: ce.v1.AgentGateway.Heartbeat:output_type -> ce.v1.HeartbeatResponse
-	5, // 6: ce.v1.AgentGateway.Report:output_type -> ce.v1.ReportResponse
-	4, // [4:7] is the sub-list for method output_type
-	1, // [1:4] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	15, // 0: ce.v1.RegisterRequest.tags:type_name -> ce.v1.RegisterRequest.TagsEntry
+	7,  // 1: ce.v1.PullTasksResponse.tasks:type_name -> ce.v1.TaskSpec
+	12, // 2: ce.v1.ReportEventsRequest.events:type_name -> ce.v1.AgentEvent
+	0,  // 3: ce.v1.AgentGateway.Register:input_type -> ce.v1.RegisterRequest
+	2,  // 4: ce.v1.AgentGateway.Heartbeat:input_type -> ce.v1.HeartbeatRequest
+	4,  // 5: ce.v1.AgentGateway.Report:input_type -> ce.v1.ReportRequest
+	8,  // 6: ce.v1.AgentGateway.PullTasks:input_type -> ce.v1.PullTasksRequest
+	10, // 7: ce.v1.AgentGateway.AckTask:input_type -> ce.v1.AckTaskRequest
+	13, // 8: ce.v1.AgentGateway.ReportEvents:input_type -> ce.v1.ReportEventsRequest
+	1,  // 9: ce.v1.AgentGateway.Register:output_type -> ce.v1.RegisterResponse
+	3,  // 10: ce.v1.AgentGateway.Heartbeat:output_type -> ce.v1.HeartbeatResponse
+	5,  // 11: ce.v1.AgentGateway.Report:output_type -> ce.v1.ReportResponse
+	9,  // 12: ce.v1.AgentGateway.PullTasks:output_type -> ce.v1.PullTasksResponse
+	11, // 13: ce.v1.AgentGateway.AckTask:output_type -> ce.v1.AckTaskResponse
+	14, // 14: ce.v1.AgentGateway.ReportEvents:output_type -> ce.v1.ReportEventsResponse
+	9,  // [9:15] is the sub-list for method output_type
+	3,  // [3:9] is the sub-list for method input_type
+	3,  // [3:3] is the sub-list for extension type_name
+	3,  // [3:3] is the sub-list for extension extendee
+	0,  // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_proto_ce_v1_agent_proto_init() }
@@ -767,7 +1532,7 @@ func file_proto_ce_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_ce_v1_agent_proto_rawDesc), len(file_proto_ce_v1_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

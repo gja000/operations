@@ -30,6 +30,16 @@ type Config struct {
 	// 引导用注册白名单：probeId -> 密钥哈希
 	AuthorizedProbes map[string]string `json:",optional"`
 
+	// 任务通道策略（FR-CE-04/05/09，见 ADR-002）：全部配置化，禁止写死下发延迟与重试次数
+	TaskPollIntervalSec   int `json:",default=5"`    // 下发给探针的轮询周期
+	TaskPullDefault       int `json:",default=10"`   // 单次领取默认条数
+	TaskPullMax           int `json:",default=50"`   // 单次领取硬上限，超出按此截断
+	TaskLeaseSec          int `json:",default=60"`   // 任务租约时长，到期未回报即回收
+	TaskReclaimIntervalSec int `json:",default=15"`  // 租约回收扫描周期
+	TaskMaxAttemptDefault int `json:",default=3"`    // 默认最大下发次数，超过置放弃
+	TaskReclaimBatch      int `json:",default=200"`  // 单轮回收上限
+	AgentEventBatchMax    int `json:",default=50"`   // 单次事件上报条数上限
+
 	// 拓扑级依赖抑制（§7.6 第三步，ASM-015 / ADR-001）
 	Topology TopologyConf `json:",optional"`
 }
@@ -84,6 +94,23 @@ func (c Config) Validate() error {
 		if c.Topology.MaxDepth <= 0 {
 			return errors.New("config: Topology.MaxDepth 必须为正数")
 		}
+	}
+	if c.TaskPollIntervalSec <= 0 {
+		return errors.New("config: TaskPollIntervalSec 必须为正数")
+	}
+	if c.TaskLeaseSec <= 0 {
+		return errors.New("config: TaskLeaseSec 必须为正数")
+	}
+	// 租约必须显著大于轮询周期：否则任务刚被领取就过期，会被反复回收重投，
+	// 造成同一任务在探针侧重复执行（任务虽要求可重入，但这属于配置自伤）
+	if c.TaskLeaseSec <= c.TaskPollIntervalSec*2 {
+		return errors.New("config: TaskLeaseSec 应大于 TaskPollIntervalSec 的 2 倍，否则任务会被反复回收重投")
+	}
+	if c.TaskPullDefault <= 0 || c.TaskPullMax <= 0 || c.TaskPullDefault > c.TaskPullMax {
+		return errors.New("config: TaskPullDefault / TaskPullMax 需为正数且默认值不超过上限")
+	}
+	if c.TaskReclaimIntervalSec <= 0 {
+		return errors.New("config: TaskReclaimIntervalSec 必须为正数")
 	}
 	return nil
 }

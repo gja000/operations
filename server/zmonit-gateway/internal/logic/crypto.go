@@ -17,6 +17,17 @@ func hashSecret(pepper, secret string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// HashSecret 导出同一算法，供自检与运维工具生成凭据摘要（例如为联调预置探针凭据）。
+// 业务代码内部一律使用 hashSecret，不要经此函数绕开注册校验。
+func HashSecret(pepper, secret string) string {
+	return hashSecret(pepper, secret)
+}
+
+// NewCredential 导出短期凭据生成器，供自检构造联调用凭据。
+func NewCredential() (string, error) {
+	return newCredential()
+}
+
 // equalHash 常量时间比较，避免通过响应时延侧信道推断密钥（FR-CE-07）。
 func equalHash(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1

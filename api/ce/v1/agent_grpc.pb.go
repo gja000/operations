@@ -19,9 +19,12 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AgentGateway_Register_FullMethodName  = "/ce.v1.AgentGateway/Register"
-	AgentGateway_Heartbeat_FullMethodName = "/ce.v1.AgentGateway/Heartbeat"
-	AgentGateway_Report_FullMethodName    = "/ce.v1.AgentGateway/Report"
+	AgentGateway_Register_FullMethodName     = "/ce.v1.AgentGateway/Register"
+	AgentGateway_Heartbeat_FullMethodName    = "/ce.v1.AgentGateway/Heartbeat"
+	AgentGateway_Report_FullMethodName       = "/ce.v1.AgentGateway/Report"
+	AgentGateway_PullTasks_FullMethodName    = "/ce.v1.AgentGateway/PullTasks"
+	AgentGateway_AckTask_FullMethodName      = "/ce.v1.AgentGateway/AckTask"
+	AgentGateway_ReportEvents_FullMethodName = "/ce.v1.AgentGateway/ReportEvents"
 )
 
 // AgentGatewayClient is the client API for AgentGateway service.
@@ -34,6 +37,12 @@ type AgentGatewayClient interface {
 	Heartbeat(ctx context.Context, in *HeartbeatRequest, opts ...grpc.CallOption) (*HeartbeatResponse, error)
 	// 上报：按 dedup_key 幂等（FR-CE-12）
 	Report(ctx context.Context, in *ReportRequest, opts ...grpc.CallOption) (*ReportResponse, error)
+	// 领取待执行任务：置「已领取」并写租约，租约内不会重复下发（FR-CE-04/05）
+	PullTasks(ctx context.Context, in *PullTasksRequest, opts ...grpc.CallOption) (*PullTasksResponse, error)
+	// 回报执行结果：落终态，重复回报幂等（FR-CE-04/06/09）
+	AckTask(ctx context.Context, in *AckTaskRequest, opts ...grpc.CallOption) (*AckTaskResponse, error)
+	// 上报探针侧事件：自愈记录（FR-CE-06）与缓存淘汰记录（FR-CE-11），按 event_key 幂等
+	ReportEvents(ctx context.Context, in *ReportEventsRequest, opts ...grpc.CallOption) (*ReportEventsResponse, error)
 }
 
 type agentGatewayClient struct {
@@ -74,6 +83,36 @@ func (c *agentGatewayClient) Report(ctx context.Context, in *ReportRequest, opts
 	return out, nil
 }
 
+func (c *agentGatewayClient) PullTasks(ctx context.Context, in *PullTasksRequest, opts ...grpc.CallOption) (*PullTasksResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PullTasksResponse)
+	err := c.cc.Invoke(ctx, AgentGateway_PullTasks_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentGatewayClient) AckTask(ctx context.Context, in *AckTaskRequest, opts ...grpc.CallOption) (*AckTaskResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AckTaskResponse)
+	err := c.cc.Invoke(ctx, AgentGateway_AckTask_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentGatewayClient) ReportEvents(ctx context.Context, in *ReportEventsRequest, opts ...grpc.CallOption) (*ReportEventsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReportEventsResponse)
+	err := c.cc.Invoke(ctx, AgentGateway_ReportEvents_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AgentGatewayServer is the server API for AgentGateway service.
 // All implementations must embed UnimplementedAgentGatewayServer
 // for forward compatibility.
@@ -84,6 +123,12 @@ type AgentGatewayServer interface {
 	Heartbeat(context.Context, *HeartbeatRequest) (*HeartbeatResponse, error)
 	// 上报：按 dedup_key 幂等（FR-CE-12）
 	Report(context.Context, *ReportRequest) (*ReportResponse, error)
+	// 领取待执行任务：置「已领取」并写租约，租约内不会重复下发（FR-CE-04/05）
+	PullTasks(context.Context, *PullTasksRequest) (*PullTasksResponse, error)
+	// 回报执行结果：落终态，重复回报幂等（FR-CE-04/06/09）
+	AckTask(context.Context, *AckTaskRequest) (*AckTaskResponse, error)
+	// 上报探针侧事件：自愈记录（FR-CE-06）与缓存淘汰记录（FR-CE-11），按 event_key 幂等
+	ReportEvents(context.Context, *ReportEventsRequest) (*ReportEventsResponse, error)
 	mustEmbedUnimplementedAgentGatewayServer()
 }
 
@@ -102,6 +147,15 @@ func (UnimplementedAgentGatewayServer) Heartbeat(context.Context, *HeartbeatRequ
 }
 func (UnimplementedAgentGatewayServer) Report(context.Context, *ReportRequest) (*ReportResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Report not implemented")
+}
+func (UnimplementedAgentGatewayServer) PullTasks(context.Context, *PullTasksRequest) (*PullTasksResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PullTasks not implemented")
+}
+func (UnimplementedAgentGatewayServer) AckTask(context.Context, *AckTaskRequest) (*AckTaskResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AckTask not implemented")
+}
+func (UnimplementedAgentGatewayServer) ReportEvents(context.Context, *ReportEventsRequest) (*ReportEventsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportEvents not implemented")
 }
 func (UnimplementedAgentGatewayServer) mustEmbedUnimplementedAgentGatewayServer() {}
 func (UnimplementedAgentGatewayServer) testEmbeddedByValue()                      {}
@@ -178,6 +232,60 @@ func _AgentGateway_Report_Handler(srv interface{}, ctx context.Context, dec func
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AgentGateway_PullTasks_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PullTasksRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentGatewayServer).PullTasks(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentGateway_PullTasks_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentGatewayServer).PullTasks(ctx, req.(*PullTasksRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AgentGateway_AckTask_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AckTaskRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentGatewayServer).AckTask(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentGateway_AckTask_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentGatewayServer).AckTask(ctx, req.(*AckTaskRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AgentGateway_ReportEvents_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportEventsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentGatewayServer).ReportEvents(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentGateway_ReportEvents_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentGatewayServer).ReportEvents(ctx, req.(*ReportEventsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AgentGateway_ServiceDesc is the grpc.ServiceDesc for AgentGateway service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -196,6 +304,18 @@ var AgentGateway_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Report",
 			Handler:    _AgentGateway_Report_Handler,
+		},
+		{
+			MethodName: "PullTasks",
+			Handler:    _AgentGateway_PullTasks_Handler,
+		},
+		{
+			MethodName: "AckTask",
+			Handler:    _AgentGateway_AckTask_Handler,
+		},
+		{
+			MethodName: "ReportEvents",
+			Handler:    _AgentGateway_ReportEvents_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
