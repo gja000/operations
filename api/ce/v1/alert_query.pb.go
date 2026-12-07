@@ -522,6 +522,7 @@ type AlertStatsResponse struct {
 	Ticketed      int64                  `protobuf:"varint,4,opt,name=ticketed,proto3" json:"ticketed,omitempty"`                                // 已成单
 	Suppressed    int64                  `protobuf:"varint,5,opt,name=suppressed,proto3" json:"suppressed,omitempty"`                            // 被抑制/静默
 	ByLevel       []*LevelCount          `protobuf:"bytes,6,rep,name=by_level,json=byLevel,proto3" json:"by_level,omitempty"`
+	RawEvents     int64                  `protobuf:"varint,7,opt,name=raw_events,json=rawEvents,proto3" json:"raw_events,omitempty"` // 原始告警事件数（合并前 ∑occur_count），用于报表收敛前后对比（FR-OM-25）
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -596,6 +597,13 @@ func (x *AlertStatsResponse) GetByLevel() []*LevelCount {
 		return x.ByLevel
 	}
 	return nil
+}
+
+func (x *AlertStatsResponse) GetRawEvents() int64 {
+	if x != nil {
+		return x.RawEvents
+	}
+	return 0
 }
 
 type LevelCount struct {
@@ -1110,7 +1118,7 @@ const file_proto_ce_v1_alert_query_proto_rawDesc = "" +
 	"\balert_no\x18\x01 \x01(\tR\aalertNo\"[\n" +
 	"\x11AlertStatsRequest\x12)\n" +
 	"\x10scope_restricted\x18\x01 \x01(\bR\x0fscopeRestricted\x12\x1b\n" +
-	"\tscope_ips\x18\x02 \x03(\tR\bscopeIps\"\xd7\x01\n" +
+	"\tscope_ips\x18\x02 \x03(\tR\bscopeIps\"\xf6\x01\n" +
 	"\x12AlertStatsResponse\x12\x14\n" +
 	"\x05total\x18\x01 \x01(\x03R\x05total\x12%\n" +
 	"\x0epending_notify\x18\x02 \x01(\x03R\rpendingNotify\x12\x1a\n" +
@@ -1119,7 +1127,9 @@ const file_proto_ce_v1_alert_query_proto_rawDesc = "" +
 	"\n" +
 	"suppressed\x18\x05 \x01(\x03R\n" +
 	"suppressed\x12,\n" +
-	"\bby_level\x18\x06 \x03(\v2\x11.ce.v1.LevelCountR\abyLevel\"8\n" +
+	"\bby_level\x18\x06 \x03(\v2\x11.ce.v1.LevelCountR\abyLevel\x12\x1d\n" +
+	"\n" +
+	"raw_events\x18\a \x01(\x03R\trawEvents\"8\n" +
 	"\n" +
 	"LevelCount\x12\x14\n" +
 	"\x05level\x18\x01 \x01(\x05R\x05level\x12\x14\n" +

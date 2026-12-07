@@ -85,7 +85,7 @@ func main() {
 		TaskMaxAttemptDefault: 3,
 		AgentEventBatchMax:    50,
 	}
-	gw := logic.NewGateway(cfg, st)
+	gw := logic.NewGateway(cfg, st, logic.NewMonitor(cfg, st))
 
 	failures := 0
 	check := func(name string, ok bool, detail string) {

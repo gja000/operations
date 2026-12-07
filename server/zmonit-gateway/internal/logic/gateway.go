@@ -22,11 +22,14 @@ import (
 type Gateway struct {
 	cfg config.Config
 	st  *store.Store
+	// monitor 指标落库（FR-OM-01/03）：上报原文入 ce_collect_report 后，
+	// 同步解析出聚合样本写 metric_sample，供监控观测查询。
+	monitor *Monitor
 }
 
 // NewGateway 构造
-func NewGateway(cfg config.Config, st *store.Store) *Gateway {
-	return &Gateway{cfg: cfg, st: st}
+func NewGateway(cfg config.Config, st *store.Store, monitor *Monitor) *Gateway {
+	return &Gateway{cfg: cfg, st: st, monitor: monitor}
 }
 
 // Register 探针注册。
@@ -192,7 +195,34 @@ func (g *Gateway) Report(ctx context.Context, req *cev1.ReportRequest) (*cev1.Re
 		logx.WithContext(ctx).Infof("上报幂等命中 probe_id=%s dedup=%s", req.GetProbeId(), req.GetDedupKey())
 		return &cev1.ReportResponse{Accepted: true, Duplicated: true, Message: "重复投递，已幂等忽略"}, nil
 	}
+
+	// 指标解析落库（FR-OM-01/03）：失败不阻断上报应答——
+	// 原文已完整落在 ce_collect_report.payload，可事后回溯重放；
+	// 若在此返回错误，探针会重试整次上报，反而制造重复数据。
+	if g.monitor != nil {
+		sourceIP := g.probeIP(ctx, req.GetProbeId())
+		if err := g.monitor.IngestFromReport(ctx, req.GetProbeId(), sourceIP,
+			req.GetCollectType(), req.GetPayload(), time.UnixMilli(req.GetCollectedAt())); err != nil {
+			logx.WithContext(ctx).Errorf("指标解析落库失败（原文已留存，可重放） probe_id=%s err=%v",
+				req.GetProbeId(), err)
+		}
+	}
+
 	return &cev1.ReportResponse{Accepted: true, Duplicated: false}, nil
+}
+
+// probeIP 取探针 IP，用于指标样本的数据范围过滤（IR-10）。
+//
+// ce_probe 不携带组织归属，监控侧与告警侧共用同一口径：按来源 IP 与 CMDB 资产对齐。
+func (g *Gateway) probeIP(ctx context.Context, probeID string) string {
+	p, err := g.st.GetProbeRow(ctx, probeID)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			logx.WithContext(ctx).Errorf("查询探针身份失败 probe_id=%s err=%v", probeID, err)
+		}
+		return ""
+	}
+	return p.IP
 }
 
 // authProbe 校验凭据归属，凭据与 probe_id 必须匹配，防止凭据被挪用。

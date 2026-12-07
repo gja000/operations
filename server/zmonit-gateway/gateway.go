@@ -14,14 +14,18 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net"
+	"strconv"
 	"time"
 
 	cev1 "github.com/gja000/operations/api/ce/v1"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/config"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/logic"
+	"github.com/gja000/operations/server/zmonit-gateway/internal/nacos"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/server"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/store"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/topology"
+	"github.com/gja000/operations/server/zmonit-gateway/internal/tracex"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/watchdog"
 	"github.com/zeromicro/go-zero/core/conf"
 	"github.com/zeromicro/go-zero/core/logx"
@@ -69,12 +73,35 @@ func main() {
 	}
 	defer func() { _ = topoCache.Close() }()
 
-	gateway := logic.NewGateway(c, st)
+	monitor := logic.NewMonitor(c, st)
+	gateway := logic.NewGateway(c, st, monitor)
 	probeQuery := logic.NewProbeQuery(c, st)
 	alerts := logic.NewAlert(st, topoCache, c.DefaultPageSize, c.ProbeQueryMaxPageSize)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	// 注册到 Nacos（CHK-STK-01）：默认关闭（ASM-001/ASM-012 未确认）。
+	// 开启后注册失败不阻塞启动——探针按配置地址直连，注册只影响南北向寻址；
+	// 但失败必须 ERROR 留痕，不允许「没注册成功却像成功」。
+	if c.Nacos.Enabled {
+		port, err := listenPort(c.ListenOn)
+		if err != nil {
+			logx.Must(err)
+		}
+		reg, err := nacos.New(c.Nacos, port)
+		if err != nil {
+			logx.Must(fmt.Errorf("Nacos 注册参数非法: %w", err))
+		}
+		if err := reg.Start(ctx); err != nil {
+			logx.Errorf("Nacos 注册失败，网关继续以配置地址服务: %v", err)
+		} else {
+			defer reg.Stop()
+			logx.Infof("Nacos 注册已开启 service=%s addr=%s ip=%s", c.Nacos.ServiceName, c.Nacos.Addr, reg.IP())
+		}
+	} else {
+		logx.Infof("Nacos 注册未启用（Nacos.Enabled=false，ASM-012 待确认）")
+	}
 
 	// 先同步拉一次快照（失败不阻塞启动，由周期任务补偿），再进入周期刷新
 	topoCache.Start(ctx)
@@ -87,8 +114,15 @@ func main() {
 		cev1.RegisterProbeQueryServer(grpcServer, server.NewProbeQueryServer(probeQuery))
 		// 告警服务（P4）：alert 表属主在本网关，Java 工单侧经 gRPC 读取与回写状态
 		cev1.RegisterAlertQueryServer(grpcServer, server.NewAlertQueryServer(alerts))
+		// 监控观测（P3）：metric_sample 属主在本网关，Java 监控中心经 gRPC 只读查询
+		cev1.RegisterMonitorQueryServer(grpcServer, server.NewMonitorQueryServer(monitor))
+		// 任务下发通道（P6）：巡检与自动化经此下发，Java 侧不直连 ce_task
+		cev1.RegisterTaskDispatchServer(grpcServer, server.NewTaskDispatchServer(gateway))
 	})
 	defer srv.Stop()
+
+	// 链路标识：接住 Java 经 metadata 传来的 traceId，入口日志带 trace_id（CHK-STK-05）
+	srv.AddUnaryInterceptors(tracex.UnaryServerInterceptor())
 
 	// 离线看门狗：心跳缺失产生离线事件，经告警收敛链路决定是否通知与成单（FR-CE-08 / IR-01）
 	go watchdog.New(c, st, watchdog.NewAlertNotifier(c, alerts)).Start(ctx)
@@ -98,4 +132,17 @@ func main() {
 
 	logx.Infof("采集网关启动 listen=%s", c.ListenOn)
 	srv.Start()
+}
+
+// listenPort 从 ListenOn 取注册端口：端口只在配置里写一份，避免注册端口与实际监听端口漂移。
+func listenPort(listenOn string) (int, error) {
+	_, portStr, err := net.SplitHostPort(listenOn)
+	if err != nil {
+		return 0, fmt.Errorf("config: ListenOn 格式非法（应为 host:port）: %s", listenOn)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return 0, fmt.Errorf("config: ListenOn 端口非法: %s", listenOn)
+	}
+	return port, nil
 }

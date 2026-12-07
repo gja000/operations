@@ -5,6 +5,7 @@ package config
 import (
 	"errors"
 
+	"github.com/gja000/operations/server/zmonit-gateway/internal/nacos"
 	"github.com/zeromicro/go-zero/zrpc"
 )
 
@@ -40,8 +41,29 @@ type Config struct {
 	TaskReclaimBatch      int `json:",default=200"`  // 单轮回收上限
 	AgentEventBatchMax    int `json:",default=50"`   // 单次事件上报条数上限
 
+	// 监控观测（P3，FR-OM-01~05）
+	//
+	// ASM-010「指标存储与保留周期」待确认，以下参数是隔离形态：
+	//   1) 只落分钟级聚合，秒级原始数据仍留在 ce_collect_report.payload；
+	//   2) 清理任务默认关闭，未确认前不删除任何指标数据；
+	//   3) 确认后只调参数，不改表结构。
+	MetricIngestEnabled      bool `json:",default=true"`   // 上报时解析指标并落聚合表
+	MetricAggregateSec       int  `json:",default=60"`     // 聚合窗口（秒）
+	MetricRetentionDays      int  `json:",default=30"`     // 保留天数（仅清理任务启用时生效）
+	MetricCleanupEnabled     bool `json:",default=false"`  // 清理任务默认关闭（ASM-010 未确认）
+	MetricCleanupIntervalSec int  `json:",default=3600"`   // 清理扫描周期
+	MetricCleanupBatch       int  `json:",default=2000"`   // 单轮删除上限，避免长事务锁表
+	MetricSeriesMaxPoints    int  `json:",default=2000"`   // 单条曲线点数上限，超出显式截断并回报
+	MetricLatestWindowSec    int  `json:",default=900"`    // 最新值取数窗口
+	MetricOverviewWindowSec  int  `json:",default=3600"`   // 大盘概览统计窗口
+	MetricDefaultSeriesSec   int  `json:",default=3600"`   // 曲线默认跨度（未指定 from_ts 时）
+
 	// 拓扑级依赖抑制（§7.6 第三步，ASM-015 / ADR-001）
 	Topology TopologyConf `json:",optional"`
+
+	// 注册发现（CHK-STK-01）：ASM-001 部署形态与 ASM-012 注册可达性未确认前默认关闭。
+	// 只注册自身，不在此做服务发现——网关调下游仍走配置文件地址（禁止第二套发现机制）。
+	Nacos nacos.Config `json:",optional"`
 }
 
 // TopologyConf 拓扑快照通道与抑制策略。
@@ -111,6 +133,28 @@ func (c Config) Validate() error {
 	}
 	if c.TaskReclaimIntervalSec <= 0 {
 		return errors.New("config: TaskReclaimIntervalSec 必须为正数")
+	}
+
+	// 监控观测：聚合窗口与保留期直接决定落库量与查询延迟，非法值必须启动即失败
+	if c.MetricAggregateSec <= 0 {
+		return errors.New("config: MetricAggregateSec 必须为正数")
+	}
+	if c.MetricRetentionDays <= 0 {
+		return errors.New("config: MetricRetentionDays 必须为正数")
+	}
+	// 清理任务启用前必须确认保留期已被项目确认（ASM-010），否则等于按默认值删数据
+	if c.MetricCleanupEnabled && c.MetricRetentionDays < 1 {
+		return errors.New("config: MetricCleanupEnabled=true 时 MetricRetentionDays 必须为正数")
+	}
+	if c.MetricSeriesMaxPoints <= 0 {
+		return errors.New("config: MetricSeriesMaxPoints 必须为正数")
+	}
+	if c.MetricLatestWindowSec <= 0 || c.MetricOverviewWindowSec <= 0 {
+		return errors.New("config: MetricLatestWindowSec / MetricOverviewWindowSec 必须为正数")
+	}
+	// 注册参数：启用时地址与服务名必须配全，不允许用默认值蒙混（§0.10 Nacos）
+	if err := c.Nacos.Validate(); err != nil {
+		return err
 	}
 	return nil
 }

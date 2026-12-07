@@ -100,6 +100,7 @@ message AlertStatsResponse {
   int64 ticketed = 4;               // 已成单
   int64 suppressed = 5;             // 被抑制/静默
   repeated LevelCount by_level = 6;
+  int64 raw_events = 7;             // 原始告警事件数（合并前 ∑occur_count），用于报表收敛前后对比（FR-OM-25）
 }
 
 message LevelCount {

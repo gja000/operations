@@ -30,9 +30,24 @@ const suppressReasonMaxLen = 64
 // 代码内不写死任何级别或时限（§0.11 ①、ASM-005）。
 type Alert struct {
 	st        *store.Store
+	ingest    alertIngestStore
 	topo      topology.Provider
 	defaultPz int64
 	maxPz     int64
+}
+
+// alertIngestStore 是 Ingest 所需的最小存储契约。
+//
+// 抽成接口只为让「收敛四步顺序」可在无数据库的情况下被单测覆盖：
+// *store.Store 的方法集与之一致，生产路径仍注入原 Store，行为零变化。
+type alertIngestStore interface {
+	FindAlertRule(ctx context.Context, sourceType, metric string) (*store.AlertRule, error)
+	HasActiveHigherLevelAlert(ctx context.Context, sourceType, sourceID string,
+		since time.Time, level int, excludeDedupKey string) (bool, error)
+	FindActiveHigherLevelAlertByIPs(ctx context.Context, ips []string, since time.Time,
+		level int, excludeDedupKey string) (rootIP, rootAlertNo string, hit bool, err error)
+	InMaintenanceWindow(ctx context.Context, sourceType, sourceID string, at time.Time) (bool, string, error)
+	UpsertAlert(ctx context.Context, ev store.AlertEvent) (*store.AlertRow, bool, error)
 }
 
 // NewAlert 构造告警逻辑。
@@ -46,7 +61,8 @@ func NewAlert(st *store.Store, topo topology.Provider, defaultPageSize, maxPageS
 	if maxPageSize <= 0 {
 		maxPageSize = 100
 	}
-	return &Alert{st: st, topo: topo, defaultPz: int64(defaultPageSize), maxPz: int64(maxPageSize)}
+	return &Alert{st: st, ingest: st, topo: topo,
+		defaultPz: int64(defaultPageSize), maxPz: int64(maxPageSize)}
 }
 
 // Ingest 告警统一入口：外部源上报与探针看门狗共用，保证收敛口径唯一。
@@ -64,7 +80,7 @@ func (a *Alert) Ingest(ctx context.Context, req *cev1.IngestAlertRequest) (*cev1
 	}
 
 	// 分级与合并窗口由规则表决定，缺失即拒绝，禁止在代码里兜底一个"经验级别"
-	rule, err := a.st.FindAlertRule(ctx, sourceType, metric)
+	rule, err := a.ingest.FindAlertRule(ctx, sourceType, metric)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			logx.WithContext(ctx).Errorf("告警缺少分级规则 source_type=%s metric=%s", sourceType, metric)
@@ -109,7 +125,7 @@ func (a *Alert) Ingest(ctx context.Context, req *cev1.IngestAlertRequest) (*cev1
 	suppressReason := ""
 	if level > 0 {
 		since := time.Now().UTC().Add(-time.Duration(windowSec) * time.Second)
-		if hit, e := a.st.HasActiveHigherLevelAlert(ctx, sourceType, sourceID, since, level, dedupKey); e == nil && hit {
+		if hit, e := a.ingest.HasActiveHigherLevelAlert(ctx, sourceType, sourceID, since, level, dedupKey); e == nil && hit {
 			alertStatus = store.AlertStatusSuppressed
 			suppressReason = "HIGHER_LEVEL_ACTIVE"
 		} else if e != nil {
@@ -129,7 +145,7 @@ func (a *Alert) Ingest(ctx context.Context, req *cev1.IngestAlertRequest) (*cev1
 
 	// ④ 维护窗口静默
 	if alertStatus == store.AlertStatusPending {
-		if in, name, e := a.st.InMaintenanceWindow(ctx, sourceType, sourceID, occurAt); e == nil && in {
+		if in, name, e := a.ingest.InMaintenanceWindow(ctx, sourceType, sourceID, occurAt); e == nil && in {
 			alertStatus = store.AlertStatusSilenced
 			suppressReason = "MAINTENANCE:" + name
 		} else if e != nil {
@@ -137,7 +153,7 @@ func (a *Alert) Ingest(ctx context.Context, req *cev1.IngestAlertRequest) (*cev1
 		}
 	}
 
-	row, merged, err := a.st.UpsertAlert(ctx, store.AlertEvent{
+	row, merged, err := a.ingest.UpsertAlert(ctx, store.AlertEvent{
 		SourceType:     sourceType,
 		SourceID:       sourceID,
 		SourceIP:       strings.TrimSpace(req.GetSourceIp()),
@@ -198,7 +214,7 @@ func (a *Alert) checkUpstreamSuppression(ctx context.Context, sourceIP string, s
 		return "", "", nil
 	}
 
-	rootIP, rootAlertNo, hit, err := a.st.FindActiveHigherLevelAlertByIPs(ctx, upstreamIPs, since, level, dedupKey)
+	rootIP, rootAlertNo, hit, err := a.ingest.FindActiveHigherLevelAlertByIPs(ctx, upstreamIPs, since, level, dedupKey)
 	if err != nil {
 		return "", "", err
 	}
@@ -276,6 +292,10 @@ func (a *Alert) Stats(ctx context.Context, req *cev1.AlertStatsRequest) (*cev1.A
 	if err != nil {
 		return nil, status.Error(codes.Internal, "告警分级统计失败")
 	}
+	rawEvents, err := a.st.SumOccurCount(ctx, f)
+	if err != nil {
+		return nil, status.Error(codes.Internal, "原始告警事件统计失败")
+	}
 	var total int64
 	for _, n := range byStatus {
 		total += n
@@ -291,6 +311,7 @@ func (a *Alert) Stats(ctx context.Context, req *cev1.AlertStatsRequest) (*cev1.A
 		Ticketed:      byStatus[store.AlertStatusTicketed],
 		Suppressed:    byStatus[store.AlertStatusSuppressed] + byStatus[store.AlertStatusSilenced],
 		ByLevel:       levels,
+		RawEvents:     rawEvents,
 	}, nil
 }
 

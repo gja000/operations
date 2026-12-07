@@ -435,6 +435,18 @@ func (s *Store) CountByStatus(ctx context.Context, f AlertFilter) (map[int]int64
 	return out, rows.Err()
 }
 
+// SumOccurCount 原始告警事件数（合并前）：∑occur_count。
+// 用于报表「收敛前后对比」（FR-OM-25）：收敛后条数由 COUNT(*) 得出，
+// 两者相除即为降噪率，口径可回溯到每条告警的 occur_count。
+func (s *Store) SumOccurCount(ctx context.Context, f AlertFilter) (int64, error) {
+	where, args := buildAlertWhere(f)
+	var n int64
+	if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(SUM(occur_count), 0) FROM alert"+where, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("统计原始告警事件失败: %w", err)
+	}
+	return n, nil
+}
+
 // MarkAlertNotified 通知完成回写：仅允许 0→1，重复调用幂等。
 func (s *Store) MarkAlertNotified(ctx context.Context, alertNo string, channels []string, at time.Time) (bool, error) {
 	if at.IsZero() {

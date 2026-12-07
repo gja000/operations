@@ -61,6 +61,18 @@ Topology:
     - DEPENDS_ON
     - RUNS_ON
 
-# --- 注册发现 ---
-# 本阶段不接 Nacos：开发机处于 NAT 之后，注册上报内网 IP 对外不可达（ASM-012 待确认）。
-# 部署形态确认后在此开启 Nacos 注册，禁止在代码中写死地址。
+# --- 注册发现（CHK-STK-01） ---
+# ASM-001（部署形态）与 ASM-012（注册地址跨机可达）未确认前保持 Enabled=false：
+# 开发机处于 NAT 之后，注册上报内网 IP 对服务器侧不可达；确认后在部署环境开启。
+# 开启后网关只注册自身（服务名 zmonit-gateway），不做服务发现——调下游仍走配置里的 gRPC 地址。
+# 注册失败不阻塞网关启动，但会打 ERROR 日志，不允许「没注册成功却像成功」。
+Nacos:
+  Enabled: false
+  Addr: 127.0.0.1:8848        # 可被环境变量 NACOS_ADDR 覆盖
+  NamespaceID: ""             # 按环境隔离命名空间；留空为默认 public
+  Group: DEFAULT_GROUP
+  ServiceName: zmonit-gateway
+  Cluster: DEFAULT
+  BeatIntervalSec: 5          # 心跳周期，须明显小于 Nacos 实例过期时间
+  TimeoutMs: 3000
+  # Username / Password 由 NACOS_USERNAME / NACOS_PASSWORD 注入，仓库内不出现明文

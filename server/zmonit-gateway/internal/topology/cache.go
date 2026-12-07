@@ -22,6 +22,7 @@ import (
 	"time"
 
 	cmdbv1 "github.com/gja000/operations/api/cmdb/v1"
+	"github.com/gja000/operations/server/zmonit-gateway/internal/tracex"
 	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -184,7 +185,10 @@ func New(cfg Config) (*Cache, error) {
 	}
 	logx.Infof("拓扑快照通道使用明文，仅限本地开发；生产必须启用双向 TLS target=%s", cfg.Endpoint)
 
-	conn, err := grpc.NewClient(cfg.Endpoint, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// 拉快照时把 trace_id 一并带给 Java，两侧日志可按同一 id 对账（CHK-STK-05）
+	conn, err := grpc.NewClient(cfg.Endpoint,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithChainUnaryInterceptor(tracex.UnaryClientInterceptor()))
 	if err != nil {
 		return nil, fmt.Errorf("topology: 建立 gRPC 通道失败: %w", err)
 	}

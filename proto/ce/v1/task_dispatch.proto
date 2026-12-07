@@ -1,0 +1,104 @@
+// 任务下发与采集回读（对内契约）。
+//
+// 属主：ce_task / ce_collect_report 归 Go 采集网关（AGENTS.md §0.9 框架 A
+//       「采集网关（注册/心跳/上报接收）」），Java 侧不得直连这两张表。
+//
+// 用途：
+//   1) 巡检中心（FR-OM-15~17）把巡检指令下发给探针，复用 FR-CE-04 任务通道，
+//      不另建下发通道（IR-06 同理：统一入口）；
+//   2) 自动化运维（FR-OM-21~23）经同一通道下发脚本任务，审批前置在 Java 侧完成；
+//   3) FR-CE-03 拓扑发现：探针以 collect_type=topology 上报，Java 侧读回后与台账比对回写。
+//
+// 边界：本服务只做通道，不理解业务。任务是否需要审批、结果是否异常，
+//       全部由调用方（Java）判定；网关不做业务校验，也不回写业务表。
+//
+// 依据：ADR-002 探针主动轮询领取任务；任务带租约，超租约回收重投，超次数置放弃。
+syntax = "proto3";
+
+package ce.v1;
+
+option go_package = "github.com/gja000/operations/api/ce/v1;cev1";
+option java_package = "io.zmonit.api.ce.v1";
+option java_multiple_files = true;
+
+service TaskDispatch {
+  // 下发任务。task_id 为调用方生成的幂等键，重复下发不产生重复任务（IR-09）。
+  rpc CreateTask(CreateTaskRequest) returns (TaskView);
+  // 查询任务（巡检进度、脚本执行结果追踪）
+  rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
+  // 读取采集回执（巡检报告原文、拓扑发现原文）
+  rpc ListReports(ListReportsRequest) returns (ListReportsResponse);
+}
+
+// 任务类型（与 ce_task.task_type 一致）
+//   COLLECT / INSPECT / SELF_HEAL / UPGRADE / SCRIPT
+// SCRIPT 类任务由调用方保证审批已通过（IR-04），网关不再二次判定，
+// 但会在任务参数里原样保存 approval_no 以便审计回溯。
+message CreateTaskRequest {
+  string task_id = 1;            // 幂等键，建议 <业务前缀>-<批次>-<目标>；必填
+  string task_type = 2;          // 见上方类型说明；必填
+  string probe_id = 3;           // 目标探针；必填
+  string target_id = 4;          // 目标资产标识（ci_no），可为空
+  string group_name = 5;         // 目标分组，按分组下发时使用
+  string batch_id = 6;           // 批次标识（批量与灰度，FR-CE-05）
+  string params_json = 7;        // 任务参数（检查项清单、脚本内容、审批号等），JSON 字符串
+  int32 priority = 8;            // 数值小的先执行，0 由服务端取默认
+  int32 max_attempt = 9;         // 最大下发次数，0 由服务端取默认
+  int64 deadline_at = 10;        // 任务截止时间（UTC 毫秒），0 表示不设截止
+}
+
+message TaskView {
+  string task_id = 1;
+  string task_type = 2;
+  string probe_id = 3;
+  string target_id = 4;
+  string batch_id = 5;
+  int32 status = 6;              // 0 待执行 1 已领取 2 执行中 3 成功 4 失败 5 放弃
+  int32 attempt_count = 7;
+  int32 max_attempt = 8;
+  string result_summary = 9;
+  string error_code = 10;
+  int64 created_at = 11;
+  int64 dispatched_at = 12;      // 0 表示尚未下发
+  int64 finished_at = 13;        // 0 表示未结束
+  int64 deadline_at = 14;
+}
+
+message ListTasksRequest {
+  repeated string task_ids = 1;  // 按标识批量查询，最多 200 个
+  string probe_id = 2;           // 按探针过滤
+  string batch_id = 3;           // 按批次过滤
+  int32 limit = 4;               // 单次上限，服务端另有硬上限
+}
+
+message ListTasksResponse {
+  repeated TaskView list = 1;
+}
+
+// 采集回执查询。
+//
+// 只读；payload 保留上报原文，解析与业务判定在调用方完成
+// （§0.8 数据采集：解析失败保留原始片段，不允许网关侧丢弃）。
+message ListReportsRequest {
+  repeated string task_ids = 1;  // 按任务标识批量查询
+  string probe_id = 2;
+  string collect_type = 3;       // metric / log / topology / process / inspect / script
+  int64 from_ts = 4;             // 采集时刻下界（UTC 毫秒），0 表示不限
+  int64 limit = 5;
+}
+
+message CollectReport {
+  string probe_id = 1;
+  string task_id = 2;
+  string target_id = 3;
+  string collect_type = 4;
+  string payload = 5;            // 上报原文
+  int64 collected_at = 6;        // 采集时刻（UTC 毫秒）
+  int64 received_at = 7;         // 网关接收时刻（UTC 毫秒）
+  bool from_cache = 8;           // 断网缓存补传（FR-CE-12）
+}
+
+message ListReportsResponse {
+  repeated CollectReport list = 1;
+  int64 total = 2;               // 命中总数（可能大于 list 长度）
+}

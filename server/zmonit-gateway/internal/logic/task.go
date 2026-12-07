@@ -23,12 +23,16 @@ import (
 // 相同结果（PullTasks 幂等在租约，AckTask 幂等在终态）。注册接口仍强制校验 nonce。
 
 // schedulableTaskTypes 当前允许下发的任务类型。
-// SCRIPT 需审批前置（FR-OM-22/23、IR-04），属 P6，建任务阶段即拒绝，避免脏任务堆积。
+//
+// SCRIPT 自 P6 起开放（自动化运维 FR-OM-21~23），但必须携带审批号：
+// 审批判定在 Java（自动化域属主）完成，本网关只做「有无审批痕迹」的兜底校验，
+// 避免绕过审批直接下发高危脚本（IR-04）。
 var schedulableTaskTypes = map[string]bool{
 	store.TaskTypeCollect:  true,
 	store.TaskTypeInspect:  true,
 	store.TaskTypeSelfHeal: true,
 	store.TaskTypeUpgrade:  true,
+	store.TaskTypeScript:   true,
 }
 
 // CreateTask 建任务（带类型校验）。重复建同一 task_id 幂等返回已有任务。
@@ -40,12 +44,13 @@ func (g *Gateway) CreateTask(ctx context.Context, t store.Task) (*store.Task, bo
 		return nil, false, status.Error(codes.InvalidArgument, "task_id / probe_id 不可为空")
 	}
 	if !schedulableTaskTypes[t.TaskType] {
-		if t.TaskType == store.TaskTypeScript {
-			// 不是「忘记实现」，而是审批前置未接入，属需求约束（IR-04）
-			return nil, false, status.Error(codes.FailedPrecondition,
-				"SCRIPT 任务需审批前置（IR-04），P6 接入前不可下发")
-		}
 		return nil, false, status.Errorf(codes.InvalidArgument, "未知任务类型 %s", t.TaskType)
+	}
+	// 高危脚本必须有审批痕迹（IR-04）：网关不做业务判定，但拒绝无审批号的 SCRIPT 任务，
+	// 防止调用方漏判导致高危操作直达资产。
+	if t.TaskType == store.TaskTypeScript && !hasApprovalNo(t.ParamsJSON) {
+		return nil, false, status.Error(codes.FailedPrecondition,
+			"SCRIPT 任务缺少审批号 approval_no，拒绝下发（IR-04）")
 	}
 	if t.MaxAttempt <= 0 {
 		t.MaxAttempt = g.cfg.TaskMaxAttemptDefault
