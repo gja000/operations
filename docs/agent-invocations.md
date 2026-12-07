@@ -1151,3 +1151,23 @@ ASM-009 多库未决）；并发下只有一条 `RowsAffected=1` 完成抢占。
 - 待补证据：端前缀拆分（独立改造，已登记偏差）；同机跨容器形态的端口收敛（受 ASM-001/012 约束）
 - 放行条件：端前缀拆分不阻塞「唯一入口」判定；正式验收演示需在「非容器或同网络位置」形态复核一次
 - 遗留风险：网关与后端同机异网时需放宽 `SERVER_ADDR`，该形态下「后端不对前端直开」只能由配置与防火墙共同保证
+
+---
+
+### [INV-ACCCHK-20261207-05] E2E 全量回归 + Redis 故障注入 + DEC-001 基线核对
+
+- 触发方式：自动 触发关键词：场景3（审查验收材料与证据链）+ 场景4（部署结果与组件版本）
+- 待验范围：P9 九环节闭环演示（73 断言）、CHK-STK-07（Redis）、CHK-STK-09（DEC-001 基线）、§8.4 兼容性；版本 `1.0.0-SNAPSHOT`（含当日全部已提交变更）；环境 Windows 本机 + MySQL/Nacos/APISIX/ES/RocketMQ/zmonit-gateway 9090 + Windows 探针 `probe-e2e-01`
+- 需求实现核对：九环节均由脚本连续跑完，无环节中断或无证据替代
+- 异常路径核对：Redis 停机注入——核心接口全 200；其余异常路径（收敛幂等、非法流转、未审批、越权、审批未通过）由 E2E 覆盖
+- 测试证据核对：`node scripts/e2e/closure-regression.mjs` → **断言 73/73 通过、失败 0、EXIT=0**（日志 `zmonit-e2e.log`）；`mvn -o test` 84 例全通过（本日早前）；证据可复现
+- 部署结果核对：
+  - CHK-STK-07：停 `sub2api-redis` 前后 `/actuator/health`、`/monitor/overview`、`/tickets`、`/reports/ticket-summary`、`/audit/logs`、`/es/fault-types` 均 200，结论为「不依赖 Redis」而非「缓存故障切换已验证」
+  - CHK-STK-09：容器镜像 APISIX 3.9.1 / RocketMQ 5.3.1×2 / ES 8.15.3 / Nacos 2.3.2；go.mod go-zero 1.11.0 + grpc 1.84.0；pom Spring Boot 3.2.12 + Nacos discovery + rocketmq-client 5.3.1；web Vue 3.5.13 / Element Plus 2.14.9 / ECharts 6.1.0；全部在 DEC-001 内。`sub2api-pg`/`sub2api-redis` 为另一系统占用，非本项目组件
+- CHK-STK-01~13：通过 11（01/02/03/04/05/06/07/08/09/12/13）、待确认 2（10/11）
+- 九环节闭环演示：①采集→②观测→⑥CMDB→⑤巡检自动化→③告警分派→④工单→⑦自助→⑧报表审计→⑨反哺回①，全部 PASS，同环境同版本连续
+- 结论：**通过**（P9 门禁、CHK-STK-07、CHK-STK-09）；§8.4 仍为未取证
+- 不通过项与判据：无
+- 待补证据：①Linux 探针实机运行（仅交叉编译成功 21.5MB 二进制，不等于运行验证）；②Edge 页面冒烟（Edge 158 已安装，两次无头截图无产物）；③SNMP 真实采集（无设备/模拟器）；④ASM-001 部署形态与 ASM-011 密文托管两项决策
+- 放行条件：①②③ 需目标环境提供 Linux 主机、可视浏览器与 SNMP 设备后补；④ 依赖决策，不得由编码方代定
+- 遗留风险：E2E 日志中的 mysql 命令行口令警告为开发期 CLI 传参，不属于代码明文；探针密钥为本次开发期重置值（`probe-key-e2e-20261207`），生产须按 ASM-011 体系替换
