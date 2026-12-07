@@ -4,6 +4,8 @@ import io.grpc.ManagedChannel;
 import io.grpc.StatusRuntimeException;
 import io.zmonit.api.ce.v1.AlertQueryGrpc;
 import io.zmonit.api.ce.v1.AlertStatsRequest;
+import io.zmonit.api.ce.v1.IngestAlertRequest;
+import io.zmonit.api.ce.v1.IngestAlertResponse;
 import io.zmonit.api.ce.v1.AlertStatsResponse;
 import io.zmonit.api.ce.v1.AlertView;
 import io.zmonit.api.ce.v1.GetAlertRequest;
@@ -57,7 +59,7 @@ public class AlertQueryClient {
     }
 
     public record AlertStats(long total, long pendingNotify, long notified, long ticketed,
-                             long suppressed, Map<Integer, Long> byLevel) {
+                             long suppressed, Map<Integer, Long> byLevel, long rawEvents) {
     }
 
     /** 分页查询告警；范围条件下推到网关侧 SQL，保证 total 与分页准确（IR-10） */
@@ -104,7 +106,8 @@ public class AlertQueryClient {
                 byLevel.put(lc.getLevel(), lc.getCount());
             }
             return new AlertStats(response.getTotal(), response.getPendingNotify(),
-                    response.getNotified(), response.getTicketed(), response.getSuppressed(), byLevel);
+                    response.getNotified(), response.getTicketed(), response.getSuppressed(), byLevel,
+                    response.getRawEvents());
         } catch (StatusRuntimeException e) {
             throw translate(e, "统计告警");
         }
@@ -148,6 +151,40 @@ public class AlertQueryClient {
             return ack.getOk();
         } catch (StatusRuntimeException e) {
             throw translate(e, "回写告警成单状态");
+        }
+    }
+
+    /**
+     * 上报一条告警（巡检异常转告警，FR-OM-17）。
+     *
+     * <p>不绕过收敛：网关侧仍按「同源去重 → 时间窗合并 → 依赖抑制 → 维护静默」处理，
+     * 返回 suppressed=true 表示被抑制，调用方不得再外发通知或成单（IR-01）。</p>
+     */
+    public record IngestResult(String alertNo, boolean merged, boolean suppressed,
+                               String suppressReason, int level) {
+    }
+
+    public IngestResult ingest(String sourceType, String sourceId, String sourceIp, String hostname,
+                               String metric, int level, String title, String content,
+                               String thresholdDesc, long occurAtMillis) {
+        try {
+            IngestAlertResponse r = stub.withDeadlineAfter(timeoutMs, TimeUnit.MILLISECONDS)
+                    .ingestAlert(IngestAlertRequest.newBuilder()
+                            .setSourceType(sourceType == null ? "" : sourceType)
+                            .setSourceId(sourceId == null ? "" : sourceId)
+                            .setSourceIp(sourceIp == null ? "" : sourceIp)
+                            .setHostname(hostname == null ? "" : hostname)
+                            .setMetric(metric == null ? "" : metric)
+                            .setLevel(level)
+                            .setTitle(title == null ? "" : title)
+                            .setContent(content == null ? "" : content)
+                            .setThresholdDesc(thresholdDesc == null ? "" : thresholdDesc)
+                            .setOccurAt(occurAtMillis)
+                            .build());
+            return new IngestResult(r.getAlertNo(), r.getMerged(), r.getSuppressed(),
+                    r.getSuppressReason(), r.getLevel());
+        } catch (StatusRuntimeException e) {
+            throw translate(e, "上报告警");
         }
     }
 

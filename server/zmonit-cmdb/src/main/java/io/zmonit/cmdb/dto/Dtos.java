@@ -72,6 +72,22 @@ public final class Dtos {
     public record OptionView(long id, String code, String name) {
     }
 
+    /**
+     * 配置项变更记录（FR-OM-20 读取侧）。
+     *
+     * <p>before/after 保留原始 JSON 字符串而不是反序列化成对象：不同 ci_type 的字段集合不同，
+     * 强类型化会在字段增删时丢信息，追溯要的是「当时到底是什么样」。</p>
+     */
+    public record ChangeView(long id, String changeType, String beforeJson, String afterJson,
+                             long operatorUserId, long ticketId, String remark,
+                             java.time.LocalDateTime createdAt) {
+    }
+
+    /** 配置项版本快照（与 cmdb_ci.version 对应） */
+    public record VersionView(int version, String snapshotJson, long operatorUserId,
+                              java.time.LocalDateTime createdAt) {
+    }
+
     public record MetaView(List<OptionView> departments, List<OptionView> idcs, List<OptionView> bizs,
                            List<String> ciTypes, List<String> statuses) {
     }

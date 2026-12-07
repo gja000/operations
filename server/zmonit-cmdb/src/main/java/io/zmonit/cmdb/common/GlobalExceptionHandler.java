@@ -35,6 +35,23 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.fail(40002, "数据约束校验失败，请检查唯一键与必填字段"));
     }
 
+    /**
+     * 路径不存在 / 方法不支持：属于调用方错误，必须返回 4xx。
+     *
+     * <p>若落到兜底分支会变成 500，前端会把「路径写错」当成「服务挂了」，
+     * 排查方向被带偏（§0.11 ⑦ 错误分层）。</p>
+     */
+    @ExceptionHandler({
+            org.springframework.web.servlet.resource.NoResourceFoundException.class,
+            org.springframework.web.servlet.NoHandlerFoundException.class,
+            org.springframework.web.HttpRequestMethodNotSupportedException.class
+    })
+    public ResponseEntity<ApiResponse<Void>> handleNotFound(Exception ex) {
+        log.warn("request not routable: {}", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(ApiResponse.fail(40400, "接口不存在或请求方法不支持"));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleOther(Exception ex) {
         log.error("unexpected error", ex);

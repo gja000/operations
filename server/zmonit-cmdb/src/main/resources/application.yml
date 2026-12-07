@@ -1,5 +1,8 @@
 server:
   port: ${SERVER_PORT:8081}
+  # 端口收敛（CHK-STK-02）：HTTP 只绑本机，外部流量一律经 APISIX（deploy/apisix，监听 9080）。
+  # 后端不再直接对前端/公网暴露；确需跨机联调时显式设 SERVER_ADDR=0.0.0.0，且需在结论中标注该临时改动。
+  address: ${SERVER_ADDR:127.0.0.1}
   shutdown: graceful
   servlet:
     encoding:
@@ -68,6 +71,49 @@ zmonit:
     auto-ticket: ${ALERT_AUTO_TICKET:true}
     # 配置渠道全部未送达时降级为站内消息；ASM-006 确认后接入真实渠道再关闭
     fallback-inbox: ${ALERT_FALLBACK_INBOX:true}
+    # 未响应升级（FR-OM-08，§7.1）：权威值在表 alert_escalation_policy，
+    # 此处仅为策略表缺该级别时的兜底；0=立即升级，-1=不升级（P4）
+    escalation-enabled: ${ALERT_ESCALATION_ENABLED:true}
+    escalation-minutes:
+      p0: 0
+      p1: 30
+      p2: 60
+      p3: 240
+      p4: -1
+    escalation-roles: ${ALERT_ESCALATION_ROLES:OPS_MANAGER,SYS_ADMIN}
+    escalation-scan-interval-ms: ${ALERT_ESCALATION_SCAN_INTERVAL_MS:30000}
+    escalation-scan-initial-delay-ms: ${ALERT_ESCALATION_SCAN_INITIAL_DELAY_MS:30000}
+    escalation-scan-limit: ${ALERT_ESCALATION_SCAN_LIMIT:100}
+  # 工单中心（P5，FR-OM-11~14）
+  # SLA 响应时限的权威值在表 ticket_sla_policy（管理端可调、变更可留痕）；
+  # 此处仅为策略表缺配置时的兜底，取需求 §7.1 建议值，缺失会打 WARN 提示补配置。
+  ticket:
+    sla-response-minutes:
+      p0: 5
+      p1: 15
+      p2: 30
+      p3: 120
+      p4: 1440
+    auto-dispatch: ${TICKET_AUTO_DISPATCH:true}            # 关闭后全部转人工池，便于分段验收
+    max-active-tickets-per-handler: ${TICKET_MAX_LOAD:10}  # 派单四要素之「处理人负载」上限
+    page-max-size: ${TICKET_PAGE_MAX_SIZE:100}             # 列表单页硬上限
+  # 员工自助端（P7，FR-ES-01~12）
+  # 注意命名：这里的 es 指「员工自助端」，不是搜索引擎（§0.9 命名歧义条款）
+  es:
+    default-priority: ${ES_DEFAULT_PRIORITY:3}          # 员工不自选级别，避免个人报障占用 P0
+    urge-interval-minutes: ${ES_URGE_MINUTES:30}        # 催办频控窗口（FR-ES-07）
+    list-limit: ${ES_LIST_LIMIT:50}
+  # 搜索引擎 Elasticsearch（§0.10 / CHK-STK-04）：只承载可重建的审计检索副本
+  # 审计主存仍是 MySQL 的 sys_audit_log（IR-05），副本任何时候可删、可按主存全量回灌
+  elasticsearch:
+    enabled: ${ES_INDEX_ENABLED:false}                  # 默认关闭：未部署副本时不得假装已同步
+    url: ${ES_URL:http://127.0.0.1:9200}
+    index-prefix: ${ES_INDEX_PREFIX:zmonit-audit}       # 滚动索引前缀，实际索引为 <前缀>-<UTC时间戳>
+    alias: ${ES_ALIAS:zmonit-audit}                     # 读写方只认别名，重建后原子切换
+    batch-size: ${ES_BATCH_SIZE:500}                    # 单次 _bulk 条数
+    timeout-ms: ${ES_TIMEOUT_MS:5000}
+    replicas: ${ES_REPLICAS:0}                          # 单机开发为 0；生产按集群要求调
+    retention-days: ${ES_RETENTION_DAYS:183}            # 不得低于 180（§8.6 审计留存 ≥6 个月）
   # 采集网关（Go / go-zero）：跨栈只允许 gRPC，禁止直连其 ce_* 表
   ce:
     gateway-addr: ${CE_GATEWAY_ADDR:127.0.0.1:9090}      # 网关 gRPC 地址
@@ -87,3 +133,6 @@ logging:
   level:
     root: INFO
     io.zmonit: DEBUG
+  # 链路标识直接进日志行，排查时用一个 traceId 串起 Java 与 Go（CHK-STK-05）
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%X{traceId:--}] %logger{36} - %msg%n"

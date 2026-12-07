@@ -38,6 +38,71 @@ public class AlertNotifyProperties {
      */
     private boolean fallbackInbox = true;
 
+    /**
+     * 升级总开关：关闭后只保留策略表与记录能力，不再触发升级通知，便于分段验收。
+     */
+    private boolean escalationEnabled = true;
+
+    /** 级别 → 升级时限（分钟），key 为 p0..p4；策略表缺该级别时用本配置兜底，0=立即、-1=不升级 */
+    private Map<String, Integer> escalationMinutes = new LinkedHashMap<>();
+
+    /** 策略表未指定升级接收角色时的兜底角色码（需求 §7.1「升级负责人」） */
+    private List<String> escalationRoles = List.of("OPS_MANAGER", "SYS_ADMIN");
+
+    /** 单轮升级扫描每个级别的告警上限，避免一次拉取过多造成长事务 */
+    private int escalationScanLimit = 100;
+
+    public boolean isEscalationEnabled() {
+        return escalationEnabled;
+    }
+
+    public void setEscalationEnabled(boolean escalationEnabled) {
+        this.escalationEnabled = escalationEnabled;
+    }
+
+    public Map<String, Integer> getEscalationMinutes() {
+        return escalationMinutes;
+    }
+
+    public void setEscalationMinutes(Map<String, Integer> escalationMinutes) {
+        this.escalationMinutes = escalationMinutes;
+    }
+
+    public List<String> getEscalationRoles() {
+        return escalationRoles;
+    }
+
+    public void setEscalationRoles(List<String> escalationRoles) {
+        this.escalationRoles = escalationRoles;
+    }
+
+    public int getEscalationScanLimit() {
+        return escalationScanLimit;
+    }
+
+    public void setEscalationScanLimit(int escalationScanLimit) {
+        this.escalationScanLimit = escalationScanLimit;
+    }
+
+    /**
+     * 某级别的升级时限（分钟）。配置缺失时回落到需求 §7.1 建议值。
+     *
+     * <p>这里只做「兜底读取」，不改写任何存储：策略表始终是权威值（IR-02）。</p>
+     */
+    public int escalationMinutesOf(int level) {
+        Integer configured = escalationMinutes.get("p" + level);
+        if (configured != null) {
+            return configured;
+        }
+        return switch (level) {
+            case 0 -> 0;
+            case 1 -> 30;
+            case 2 -> 60;
+            case 3 -> 240;
+            default -> -1;
+        };
+    }
+
     public boolean isFallbackInbox() {
         return fallbackInbox;
     }

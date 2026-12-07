@@ -2,8 +2,10 @@ package io.zmonit.cmdb.repo;
 
 import io.zmonit.cmdb.auth.CurrentUser;
 import io.zmonit.cmdb.dto.Dtos.AssetView;
+import io.zmonit.cmdb.dto.Dtos.ChangeView;
 import io.zmonit.cmdb.dto.Dtos.OptionView;
 import io.zmonit.cmdb.dto.Dtos.RelationView;
+import io.zmonit.cmdb.dto.Dtos.VersionView;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -13,6 +15,7 @@ import org.springframework.stereotype.Repository;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -161,6 +164,30 @@ public class AssetRepository {
                 ciId, version, snapshotJson, operatorUserId);
     }
 
+    /** 变更记录（去重后按时间倒序）：FR-OM-20「变更可追溯」的读取侧 */
+    public List<ChangeView> changes(long ciId, int limit) {
+        return jdbc.query("""
+                SELECT id, change_type, before_json, after_json, operator_user_id, ticket_id, remark, created_at
+                  FROM cmdb_ci_change WHERE ci_id = ? ORDER BY id DESC LIMIT ?""",
+                (rs, i) -> new ChangeView(rs.getLong("id"), rs.getString("change_type"),
+                        rs.getString("before_json"), rs.getString("after_json"),
+                        rs.getLong("operator_user_id"), rs.getLong("ticket_id"),
+                        rs.getString("remark"),
+                        rs.getObject("created_at", LocalDateTime.class)),
+                ciId, limit);
+    }
+
+    /** 版本快照（新版本在前）：与 cmdb_ci.version 对应，用于回查任意历史形态 */
+    public List<VersionView> versions(long ciId, int limit) {
+        return jdbc.query("""
+                SELECT version, snapshot_json, operator_user_id, created_at
+                  FROM cmdb_ci_version WHERE ci_id = ? ORDER BY version DESC LIMIT ?""",
+                (rs, i) -> new VersionView(rs.getInt("version"), rs.getString("snapshot_json"),
+                        rs.getLong("operator_user_id"),
+                        rs.getObject("created_at", LocalDateTime.class)),
+                ciId, limit);
+    }
+
     public List<RelationView> forwardRelations(long ciId) {
         return jdbc.query("""
                 SELECT t.ci_no, t.name, t.ci_type, t.status, r.relation_type
@@ -250,9 +277,10 @@ public class AssetRepository {
      * 数据范围条件（IR-10）：授权范围内任一维度命中即可见，以 OR 并入。
      * 无任何范围时置 {@code 1=0}，禁止默认放行。
      *
-     * <p>抽成独立方法供列表、单条与探针可见性换算共用，避免多处口径分叉。</p>
+     * <p>抽成独立方法供列表、单条、探针可见性换算与监控拓扑视图共用，
+     * 避免多处口径分叉（包级可见，同包 Repository 复用）。</p>
      */
-    private static void appendScope(StringBuilder where, List<Object> args, CurrentUser user) {
+    static void appendScope(StringBuilder where, List<Object> args, CurrentUser user) {
         List<String> parts = new ArrayList<>();
         if (!user.scopeDeptIds().isEmpty()) {
             parts.add("c.dept_id IN (" + placeholders(user.scopeDeptIds().size()) + ")");

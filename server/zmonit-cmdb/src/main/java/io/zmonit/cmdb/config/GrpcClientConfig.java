@@ -3,6 +3,7 @@ package io.zmonit.cmdb.config;
 import io.grpc.Grpc;
 import io.grpc.InsecureChannelCredentials;
 import io.grpc.ManagedChannel;
+import io.zmonit.cmdb.grpc.TraceClientInterceptor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -30,7 +31,10 @@ public class GrpcClientConfig {
 
         if (plaintext) {
             log.warn("采集网关 gRPC 通道使用明文，仅限本地开发；生产必须启用双向 TLS（zmonit.ce.plaintext=false）");
-            return Grpc.newChannelBuilder(gatewayAddr, InsecureChannelCredentials.create()).build();
+            return Grpc.newChannelBuilder(gatewayAddr, InsecureChannelCredentials.create())
+                    // 链路标识随调用透传到 Go 侧（CHK-STK-05）
+                    .intercept(new TraceClientInterceptor())
+                    .build();
         }
         // 双向 TLS 的证书体系待 ASM-011（敏感配置托管）确认后接入，此处不臆造实现
         throw new IllegalStateException("生产模式需先配置 gRPC 双向 TLS 证书，当前未实现，请勿关闭 plaintext");

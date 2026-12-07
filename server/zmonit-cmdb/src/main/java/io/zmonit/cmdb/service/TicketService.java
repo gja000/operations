@@ -6,6 +6,7 @@ import io.zmonit.cmdb.notify.AlertNotifyProperties;
 import io.zmonit.cmdb.notify.NotifyService;
 import io.zmonit.cmdb.repo.AssetRepository;
 import io.zmonit.cmdb.repo.TicketRepository;
+import io.zmonit.cmdb.repo.TicketWorkflowRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -33,15 +34,20 @@ public class TicketService {
     private final NotifyService notifyService;
     private final AlertNotifyProperties props;
     private final TicketRepository ticketRepository;
+    private final TicketWorkflowRepository ticketWorkflowRepository;
+    private final TicketSlaService slaService;
     private final AssetRepository assetRepository;
 
     public TicketService(AlertQueryClient alertClient, NotifyService notifyService,
                          AlertNotifyProperties props, TicketRepository ticketRepository,
-                         AssetRepository assetRepository) {
+                         TicketWorkflowRepository ticketWorkflowRepository,
+                         TicketSlaService slaService, AssetRepository assetRepository) {
         this.alertClient = alertClient;
         this.notifyService = notifyService;
         this.props = props;
         this.ticketRepository = ticketRepository;
+        this.ticketWorkflowRepository = ticketWorkflowRepository;
+        this.slaService = slaService;
         this.assetRepository = assetRepository;
     }
 
@@ -110,7 +116,7 @@ public class TicketService {
             title = "告警转单：" + alert.alertNo();
         }
         String content = buildContent(alert, asset);
-        return ticketRepository.insertOrGet(new TicketRepository.NewTicket(
+        String ticketNo = ticketRepository.insertOrGet(new TicketRepository.NewTicket(
                 title,
                 content,
                 SOURCE_TYPE_ALERT,
@@ -122,6 +128,12 @@ public class TicketService {
                 asset == null ? null : asset.deptId(),
                 asset == null ? null : asset.bizId(),
                 asset == null ? null : asset.idcId()));
+
+        // 建单后立即按优先级策略计算 SLA 到期时刻（FR-OM-12）：
+        // 留到首次查询再算会让「建单到被看见」的空窗不计入 SLA，口径不成立。
+        TicketSlaService.SlaDue slaDue = slaService.dueOf(alert.level(), TicketWorkflowRepository.now());
+        ticketWorkflowRepository.setSlaDue(ticketNo, slaDue.responseDue(), slaDue.resolveDue());
+        return ticketNo;
     }
 
     private String buildContent(AlertQueryClient.AlertDto alert, AssetRepository.AssetRef asset) {

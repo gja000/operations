@@ -6,9 +6,11 @@ import io.zmonit.cmdb.auth.CurrentUser;
 import io.zmonit.cmdb.common.ApiResponse;
 import io.zmonit.cmdb.dto.Dtos.AssetUpsertRequest;
 import io.zmonit.cmdb.dto.Dtos.AssetView;
+import io.zmonit.cmdb.dto.Dtos.ChangeView;
 import io.zmonit.cmdb.dto.Dtos.MetaView;
 import io.zmonit.cmdb.dto.Dtos.PageResult;
 import io.zmonit.cmdb.dto.Dtos.RelationView;
+import io.zmonit.cmdb.dto.Dtos.VersionView;
 import io.zmonit.cmdb.repo.AssetRepository;
 import io.zmonit.cmdb.service.AssetService;
 import jakarta.validation.Valid;
@@ -88,6 +90,26 @@ public class AssetController {
                                                      @PathVariable String ciNo,
                                                      @RequestParam(defaultValue = "forward") String direction) {
         return ApiResponse.ok(assetService.relations(user(userId), ciNo, direction));
+    }
+
+    /**
+     * 变更追溯（FR-OM-20）：谁改的、改了什么、什么时间、关联哪张工单。
+     *
+     * <p>此前只有写入（`insertChange`/`insertVersion`），没有读取入口，
+     * 导致「变更可追溯」无法被验证也无法被使用。</p>
+     */
+    @GetMapping("/assets/{ciNo}/changes")
+    public ApiResponse<List<ChangeView>> changes(@RequestHeader(value = "X-User-Id", required = false) Long userId,
+                                                @PathVariable String ciNo,
+                                                @RequestParam(defaultValue = "50") int limit) {
+        return ApiResponse.ok(assetService.changes(user(userId), ciNo, limit));
+    }
+
+    @GetMapping("/assets/{ciNo}/versions")
+    public ApiResponse<List<VersionView>> versions(@RequestHeader(value = "X-User-Id", required = false) Long userId,
+                                                   @PathVariable String ciNo,
+                                                   @RequestParam(defaultValue = "20") int limit) {
+        return ApiResponse.ok(assetService.versions(user(userId), ciNo, limit));
     }
 
     @PostMapping("/assets")

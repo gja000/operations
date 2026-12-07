@@ -128,6 +128,10 @@
                         <include>ce/v1/probe_query.proto</include>
                         <!-- P4 告警：Java 作为 gRPC 客户端读取告警并回写通知/成单状态 -->
                         <include>ce/v1/alert_query.proto</include>
+                        <!-- P3 监控：Java 监控中心作为 gRPC 客户端读取指标、视图与大盘口径 -->
+                        <include>ce/v1/monitor_query.proto</include>
+                        <!-- P6 通道：巡检与自动化经此下发任务、读回采集回执，Java 不直连 ce_task -->
+                        <include>ce/v1/task_dispatch.proto</include>
                         <!-- ASM-015：Java 作为 gRPC 服务端导出拓扑快照，供 Go 收敛侧做拓扑级抑制（ADR-001） -->
                         <include>cmdb/v1/topology.proto</include>
                     </includes>

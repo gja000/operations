@@ -5,6 +5,7 @@ import io.zmonit.cmdb.auth.AuthService;
 import io.zmonit.cmdb.auth.CurrentUser;
 import io.zmonit.cmdb.auth.PasswordHasher;
 import io.zmonit.cmdb.auth.SessionService;
+import io.zmonit.cmdb.service.AuditService;
 import io.zmonit.cmdb.common.ApiException;
 import io.zmonit.cmdb.common.ApiResponse;
 import jakarta.servlet.http.HttpServletRequest;
@@ -60,11 +61,14 @@ public class AuthController {
     private final SessionService sessions;
     private final AuthService authService;
     private final JdbcTemplate jdbc;
+    private final AuditService auditService;
 
-    public AuthController(SessionService sessions, AuthService authService, JdbcTemplate jdbc) {
+    public AuthController(SessionService sessions, AuthService authService, JdbcTemplate jdbc,
+                          AuditService auditService) {
         this.sessions = sessions;
         this.authService = authService;
         this.jdbc = jdbc;
+        this.auditService = auditService;
     }
 
     /** 登录结果 */
@@ -90,6 +94,9 @@ public class AuthController {
                 SELECT id, password_hash, status FROM sys_user WHERE username = ?""", username);
         if (rows.isEmpty()) {
             sessions.recordAttempt(username, clientIp, portal, false, "用户不存在");
+            // 审计只记用户名与原因，不记口令（IR-05 禁止凭据入审计）
+            auditService.recordAnonymous(username, AuditService.Action.LOGIN,
+                    "登录失败（" + portal + "）：用户不存在，来源 " + clientIp, false);
             throw ApiException.unauthorized(MSG_BAD_CREDENTIAL);
         }
         Map<String, Object> row = rows.get(0);
@@ -99,10 +106,14 @@ public class AuthController {
 
         if (status != 1) {
             sessions.recordAttempt(username, clientIp, portal, false, "账号停用");
+            auditService.recordAnonymous(username, AuditService.Action.LOGIN,
+                    "登录失败（" + portal + "）：账号停用，来源 " + clientIp, false);
             throw ApiException.unauthorized(MSG_BAD_CREDENTIAL);
         }
         if (stored.isBlank() || !PasswordHasher.verify(request.password(), stored)) {
             sessions.recordAttempt(username, clientIp, portal, false, "口令校验失败");
+            auditService.recordAnonymous(username, AuditService.Action.LOGIN,
+                    "登录失败（" + portal + "）：口令校验失败，来源 " + clientIp, false);
             throw ApiException.unauthorized(MSG_BAD_CREDENTIAL);
         }
 
@@ -118,6 +129,8 @@ public class AuthController {
                 LocalDateTime.now(ZoneOffset.UTC), userId);
 
         log.info("登录成功 username={} portal={} ip={}", username, portal, clientIp);
+        auditService.ok(user, AuditService.Action.LOGIN, "USER", String.valueOf(userId),
+                "登录成功（" + portal + "），来源 " + clientIp);
         return ApiResponse.ok(new LoginResult(issued.token(), issued.expiresAt(), portal, authService.describe(user)));
     }
 

@@ -3,6 +3,7 @@ package io.zmonit.cmdb.config;
 import io.grpc.Server;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.zmonit.cmdb.grpc.TopologyQueryService;
+import io.zmonit.cmdb.grpc.TraceServerInterceptor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -42,6 +43,8 @@ public class GrpcServerConfig {
         log.info("CMDB gRPC 服务端监听 port={}（拓扑导出 TopologyQuery.ExportTopology）", port);
         return NettyServerBuilder.forPort(port)
                 .addService(topologyQueryService)
+                // 入站链路标识：Go 侧拉取快照时带的 traceId 在这里接住（CHK-STK-05）
+                .intercept(new TraceServerInterceptor())
                 .build();
     }
 }

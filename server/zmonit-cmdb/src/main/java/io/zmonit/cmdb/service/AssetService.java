@@ -7,9 +7,11 @@ import io.zmonit.cmdb.auth.CurrentUser;
 import io.zmonit.cmdb.common.ApiException;
 import io.zmonit.cmdb.dto.Dtos.AssetUpsertRequest;
 import io.zmonit.cmdb.dto.Dtos.AssetView;
+import io.zmonit.cmdb.dto.Dtos.ChangeView;
 import io.zmonit.cmdb.dto.Dtos.MetaView;
 import io.zmonit.cmdb.dto.Dtos.PageResult;
 import io.zmonit.cmdb.dto.Dtos.RelationView;
+import io.zmonit.cmdb.dto.Dtos.VersionView;
 import io.zmonit.cmdb.repo.AssetRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -121,6 +123,33 @@ public class AssetService {
         AssetView view = mustFind(ciNo);
         checkScope(user, view);
         return "reverse".equalsIgnoreCase(direction) ? repo.reverseRelations(view.id()) : repo.forwardRelations(view.id());
+    }
+
+    /**
+     * 变更追溯（FR-OM-20）：谁能看某资产，才能看它的变更与历史版本。
+     *
+     * <p>只读主存两张追加表，不提供修改/删除入口——追溯记录被改过就不再是证据。</p>
+     */
+    public List<ChangeView> changes(CurrentUser user, String ciNo, int limit) {
+        requirePermission(user, "cmdb:view");
+        AssetView view = mustFind(ciNo);
+        checkScope(user, view);
+        return repo.changes(view.id(), clampLimit(limit));
+    }
+
+    public List<VersionView> versions(CurrentUser user, String ciNo, int limit) {
+        requirePermission(user, "cmdb:view");
+        AssetView view = mustFind(ciNo);
+        checkScope(user, view);
+        return repo.versions(view.id(), clampLimit(limit));
+    }
+
+    /** 单次最多 200 条：追溯是分页看历史，不是导全表 */
+    private int clampLimit(int limit) {
+        if (limit <= 0) {
+            return 50;
+        }
+        return Math.min(limit, 200);
     }
 
     public MetaView meta(CurrentUser user) {

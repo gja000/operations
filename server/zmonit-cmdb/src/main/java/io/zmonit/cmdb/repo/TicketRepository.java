@@ -41,6 +41,25 @@ public class TicketRepository {
         return list.stream().findFirst();
     }
 
+    /** 响应状态：供告警升级判定「是否已有人响应」（FR-OM-08） */
+    public record ResponseState(String ticketNo, String status, LocalDateTime firstResponseAt) {
+    }
+
+    /**
+     * 按来源查工单响应状态。
+     *
+     * <p>同一来源理论上唯一（{@code uk_source}），仍按 id 倒序取最新一条，
+     * 避免历史脏数据导致取到旧单误判「已响应」。</p>
+     */
+    public Optional<ResponseState> findResponseState(String sourceType, String sourceNo) {
+        return jdbc.query("""
+                        SELECT ticket_no, status, first_response_at FROM ticket
+                         WHERE source_type = ? AND source_no = ? ORDER BY id DESC LIMIT 1""",
+                (rs, i) -> new ResponseState(rs.getString("ticket_no"), rs.getString("status"),
+                        rs.getObject("first_response_at", LocalDateTime.class)),
+                sourceType, sourceNo).stream().findFirst();
+    }
+
     /**
      * 建单（幂等）。
      *
