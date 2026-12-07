@@ -1106,3 +1106,48 @@ ASM-009 多库未决）；并发下只有一条 `RowsAffected=1` 完成抢占。
 - 待补证据：broker HA 与主题 ACL、旧索引时间推进清理
 - 放行条件：不阻塞；生产化项随 ASM-001/ASM-011 一并收口
 - 遗留风险：停机窗口内的审计事件只能靠重建补齐，重建本身是全量扫描，大表时需限流窗口
+
+---
+
+### [INV-DEVGUARD-20261207-04] APISIX 入口配置修复（启动期校验失败与路由缺口）
+
+- 触发场景：§二-1（改服务配置文件 `deploy/apisix/conf/*.yaml`）、§二-6（APISIX 路由）、§二-7（提交前自查）
+- 目标 FR：不直接对应单一 FR，服务 §0.10 APISIX 约束（南北向唯一入口、按路由限流与超时）
+- 需求依据：AGENTS.md §0.10「APISIX」；docs/agents/AGENTS-acceptance.md §5.5 CHK-STK-02 判定口径
+- 输入完整性：端 OM（网关层）；落点 `deploy/apisix/conf/{config,apisix}.yaml`、`README.md`
+- 假设变动：无新增；引用 ASM-001（部署形态，容器仅取证）、ASM-012（注册地址可达性）
+- 影响面：南北向入口；不改后端代码；无数据实体变更
+- 执行步骤摘要：按仓库配置起 APISIX → 逐条读启动日志 → 修 4 处缺陷 → 复验路由/限流/端口收敛
+- 技术栈核对：APISIX 3.9.1（基线内）；未引入基线外组件；上游仍为 Nacos 服务名，未写死后端 IP
+- 修复明细（均为实测报错驱动，非猜测）：
+  1. `deployment.role: traditional` + `role_traditional.config_provider: yaml` → 启动报 `matches none of the enum values`，改 `role: data_plane` + `role_data_plane.config_provider: yaml`（standalone 唯一合法形态，且无 Admin 控制台）
+  2. `nginx_config.http.access_log: true` → 报 `expect: string, but got: boolean`，改日志路径字符串并补 `access_log_format`（只带 `$http_x_trace_id`，不记 Authorization/Cookie）
+  3. `discovery.nacos.host: $ENV://NACOS_ADDR_HTTP` → 报 `failed to match pattern`，改环境默认值 `http://127.0.0.1:8848` 并在 README 说明按环境替换（`APISIX_ADMIN_KEY` 随之取消）
+  4. `timeout: { connect: 3, send: 5, read: 5 }` 流式写法 → 数字被解析成字符串，报 `expected number, got string`，13 条路由整体不生效；改块状写法
+  5. 路由 `uri: /api/v1/tickets/*` 不匹配域根路径 → 网关 404（后端直连 200），13 条路由改 `uris` 同时覆盖 `<域>` 与 `<域>/*`
+- 自测覆盖：
+  - 正常：经 9080 访问 tickets/reports/es/audit/health 与直连一致
+  - 边界：并发 60 登录 → 429×54 + 400×6；后端改绑 127.0.0.1 后网关 502/504（证明按注册地址解析）
+  - 幂等：不涉及（只读路由配置）
+- 铁律自检：IR-10 通过（网关不做鉴权判定，权限仍在服务端）；IR-12 不涉及；其余不涉及
+- 产出：`deploy/apisix/conf/config.yaml`、`deploy/apisix/conf/apisix.yaml`、`deploy/apisix/README.md`
+- 失败处理：初始误判为「配置已就位、只缺运行」，实机启动后连续 4 次校验失败，逐条按报错修正而非降低校验或删配置
+- 完成标准达成：①是；②是；③是；④是（限流阈值为配置项）；⑤是；⑥是；⑦是
+- 遗留：端前缀未拆分（OM/ES/CE 共用 `/api/v1`）；同机跨容器形态需临时 `SERVER_ADDR=0.0.0.0`
+
+---
+
+### [INV-ACCCHK-20261207-04] CHK-STK-02 唯一南北向入口取证判定
+
+- 触发方式：自动 触发关键词：场景4（部署结果核对）+ 场景6（CHK-STK 逐项）
+- 待验范围：CHK-STK-02；版本 `1.0.0-SNAPSHOT`；环境 Windows 本机，APISIX 3.9.1 容器（9080）、Nacos 2.3.2、后端 `127.0.0.1:8081`
+- 需求实现核对：13 条域路由 + 1 条探活路由；上游 `discovery_type: nacos` + `service_name: zmonit-cmdb`；服务级与登录路由两级限流
+- 异常路径核对：网关上游不可达时返回 502/504（未把失败转成 200）；限流返回 429
+- 测试证据核对：可复现命令已写入 `deploy/apisix/README.md` §四；实测截图式输出见记录
+- 部署结果核对：APISIX 3.9.1（基线内）；Nacos 已注册 `zmonit-cmdb`；后端 `netstat` 仅 `127.0.0.1:8081 LISTENING`
+- CHK-STK-01~13：通过 9（01/02/03/04/05/06/08/12/13）、待确认 4（07/09/10/11）
+- 结论：**通过**（仅限 CHK-STK-02）
+- 不通过项与判据：无（原 4 项未达标已消除）
+- 待补证据：端前缀拆分（独立改造，已登记偏差）；同机跨容器形态的端口收敛（受 ASM-001/012 约束）
+- 放行条件：端前缀拆分不阻塞「唯一入口」判定；正式验收演示需在「非容器或同网络位置」形态复核一次
+- 遗留风险：网关与后端同机异网时需放宽 `SERVER_ADDR`，该形态下「后端不对前端直开」只能由配置与防火墙共同保证
