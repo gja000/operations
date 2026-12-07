@@ -992,3 +992,29 @@ ASM-009 多库未决）；并发下只有一条 `RowsAffected=1` 完成抢占。
   2. E2E 全量 73 项未重跑（需 MySQL + Java 8081 + Go 网关 9090 + 真实探针同时在位），本轮只对新增 2 项做了手工实测
   3. 审计归档（分区迁移）未实施，需 DBA 窗口 + ASM-010/004 结论
   4. ASM-006（通知渠道）、ASM-011（证书体系）仍待决策，CE-10 / OM-09 无法推进
+
+---
+
+### [INV-DEV-20261207-02] 清理临时产物并分批入库、落地 IM/SMS 渠道与 mTLS 双向认证
+
+- 触发场景：⑦提交前自查与交付（把工作区 155 个文件按域入库；按 §0.4 默认方案补齐 OM-09 与 CE-10）
+- 目标 FR：FR-OM-09、FR-CE-10（其余提交为既有实现入库，提交信息内逐个列明）
+- 需求依据：需求 §7.1 级别-渠道映射、§8.3 加密与双向认证；AGENTS.md §0.2 IR-07、§0.5 注意事项「级-渠道是组合约束」、§0.10 gRPC 双向 TLS；AGENTS-git G-01/G-12/G-13/G-16
+- 输入完整性：FR 有；章节有；端 CE/OM/ES；落点明确；无新增假设
+- 假设变动：无新增；沿用 ASM-006（渠道服务商未定）、ASM-011（证书体系未定）、ASM-002（外部报文不自造）
+- 影响面：端 CE（传输层）、端 OM（通知渠道与 gRPC 传输层）；数据实体无新增；下游 企业微信 webhook、短信网关、证书文件挂载
+- 执行步骤摘要：清点工作区 → 剔除 4 个临时产物（`$null`、`db/tmp_inspect_smoke.sql`、`web/build.log`、0 字节 `internal/logic/alert.go`）→ 收敛脚本内明文口令 → 按域分 7 个提交入库（工程基建/CE 通道/Java 业务/前端/文档/OM-09/CE-10）→ 逐个实现并自测
+- 技术栈核对：Go/go-zero、Java/Spring Cloud、Vue3；跨栈仅 gRPC；未引入基线外组件（CI 为工程流水线，非运行时组件）
+- 自测覆盖：
+  - 正常：`go build ./...` 通过；`go test ./server/...` 全通过；`mvn -o test` 78 例通过；`npm run build` 通过
+  - 边界：IM 未配置 webhook 不发、errcode≠0 不算送达、非 2xx 失败；SMS 模板/号码缺失不发、内容引号换行转义后仍合法 JSON；mTLS 明文客户端与无客户端证书均被拒
+  - 幂等：通知渠道未配置时显式 skipped 并降级 INBOX，不重复外发；任务与告警原有幂等键未改动
+- 铁律自检：IR-05 通过（未提供任何审计删除入口，归档方案仅登记）；IR-07 通过（双向 TLS + 客户端证书强校验，缺证书拒绝启动）；IR-10 通过；IR-11 通过（SMS 报文模板由部署方提供，未臆造网关协议）；其余不涉及
+- 产出：7 个提交（工程基建、CE 通道、OM/ES 后端、前端、部署文档、OM-09、CE-10）；新增 `ImChannel`/`SmsChannel` 及 9 例单测、`server/internal/tlsutil` + `cmd/gencerts` + 真实握手用例
+- 失败处理：TlsChannelCredentials/TlsServerCredentials 的 build() 返回父类型导致类型不匹配，改声明为 `ChannelCredentials`/`ServerCredentials`；trustManager/keyManager 抛 IOException，包成 IllegalStateException 让启动失败；`conf.MustLoad` 在 Validate 失败时直接 Fatal，测试改用 `conf.Load`
+- 完成标准达成：①是；②是；③是；④是；⑤是；⑥是；⑦是
+- 遗留：
+  1. Docker Desktop 未运行，APISIX / Nacos / RocketMQ 无法本机拉起，CHK-STK-01/02/04 取证仍阻塞
+  2. Java 与 Go 的跨进程 mTLS 未做实机联调（两侧均编译通过并各自自测）
+  3. OM-09 电话外呼仍等 ASM-006 选定服务商
+  4. 审计归档（分区迁移）未实施，需 DBA 窗口
