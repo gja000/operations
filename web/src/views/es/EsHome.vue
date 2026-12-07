@@ -6,12 +6,12 @@ import { getUser, saveSession } from '@/api/session'
 const user = ref(getUser('es'))
 const loading = ref(true)
 
-// 与后端实际实现一致：ES 业务模块尚未落地，明确标注，不提供假入口
+// 与后端实际实现一致：四项自助能力均已落地，均为真实入口
 const features = [
-  { name: '故障报障', code: 'FR-ES-01~03', note: '提交后直接汇入工单中心统一排队' },
-  { name: '服务申请', code: 'FR-ES-04~06', note: '模板 + 审批流，审批未通过不得执行' },
-  { name: '进度跟踪', code: 'FR-ES-07~09', note: '进度取自工单状态节点，不自建状态' },
-  { name: '帮助中心', code: 'FR-ES-10~12', note: '知识库与服务目录' },
+  { name: '故障报障', code: 'FR-ES-01~03', note: '提交后直接汇入工单中心统一排队', path: '/es/fault' },
+  { name: '服务申请', code: 'FR-ES-04~06', note: '目录模板 + 审批流，审批未通过不得执行', path: '/es/service' },
+  { name: '进度跟踪', code: 'FR-ES-07~09', note: '进度取自工单状态节点，不自建状态', path: '/es/tickets' },
+  { name: '帮助中心', code: 'FR-ES-10~12', note: '知识库检索、服务目录与 SLA 说明、消息设置', path: '/es/help' },
 ]
 
 onMounted(async () => {
@@ -31,22 +31,23 @@ onMounted(async () => {
   <div v-loading="loading" class="es-home">
     <section class="hello">
       <h1>{{ user?.displayName || user?.username }}，你好</h1>
-      <p>这里是员工自助服务入口。报障、申请、进度查询将在工单中心落地后开放。</p>
+      <p>这里是员工自助服务入口。报障与服务申请提交后统一进入工单中心排队，进度可在「我的单据」查看。</p>
     </section>
 
     <section class="card">
       <header class="head">
         <h2>可用服务</h2>
-        <span class="hint">当前无已开放的自助服务</span>
+        <span class="hint">四项自助能力均已开放</span>
       </header>
       <ul class="list">
         <li v-for="f in features" :key="f.name">
-          <span class="badge">待落地</span>
+          <span class="badge ready">可用</span>
           <div class="text">
             <b>{{ f.name }}</b>
             <small>{{ f.code }}</small>
           </div>
           <span class="note">{{ f.note }}</span>
+          <router-link :to="f.path" class="go">进入 →</router-link>
         </li>
       </ul>
     </section>
@@ -61,7 +62,7 @@ onMounted(async () => {
         <span>角色</span><b>{{ user?.roles?.join(' / ') || '—' }}</b>
       </div>
       <p class="tip">
-        你的账号当前没有可用的自助服务入口。如需提交故障，请联系值班人员，或在运维管理端创建工单。
+        自助提交的单据与告警工单同池排队；如需加急，可在「我的单据」内催办。
       </p>
     </section>
   </div>
@@ -145,6 +146,22 @@ onMounted(async () => {
   color: #93a2b6;
   background: #f1f4f9;
   border-radius: 999px;
+}
+
+.badge.ready {
+  color: #1a7f4b;
+  background: #e8f6ee;
+}
+
+.go {
+  flex: none;
+  font-size: 12px;
+  color: #1f6feb;
+  text-decoration: none;
+}
+
+.go:hover {
+  text-decoration: underline;
 }
 
 .text {

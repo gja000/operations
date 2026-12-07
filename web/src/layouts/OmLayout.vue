@@ -10,9 +10,16 @@ const user = ref(getUser('om'))
 
 const allMenus = [
   { path: '/om/workbench', label: '工作台', code: null },
+  { path: '/om/monitor', label: '监控中心', code: 'monitor:view' },
   { path: '/om/cmdb', label: '资产 CMDB', code: 'cmdb:view' },
   { path: '/om/probes', label: '探针台账', code: 'cmdb:view' },
   { path: '/om/alerts', label: '告警中心', code: 'alert:view' },
+  { path: '/om/tickets', label: '工单中心', code: 'ticket:view' },
+  { path: '/om/inspect', label: '巡检中心', code: 'inspect:view' },
+  { path: '/om/automation', label: '自动化运维', code: 'automation:view' },
+  { path: '/om/reports', label: '报表中心', code: 'report:view' },
+  { path: '/om/audit', label: '审计日志', code: 'audit:view' },
+  { path: '/om/permissions', label: '权限管理', code: 'system:manage' },
 ]
 
 // 菜单可见性由后端下发的权限码决定；后端仍会对每次请求二次校验（G-20）

@@ -5,7 +5,8 @@
  * 新增图表类型时在此登记，禁止在业务组件里直接 import 'echarts'。
  */
 import * as echarts from 'echarts/core'
-import { BarChart, LineChart, PieChart } from 'echarts/charts'
+// GraphChart 供监控拓扑视图（FR-OM-04）使用：CMDB 依赖关系渲染为关系图
+import { BarChart, GraphChart, LineChart, PieChart } from 'echarts/charts'
 import {
   DatasetComponent,
   GridComponent,
@@ -17,6 +18,7 @@ import { CanvasRenderer } from 'echarts/renderers'
 
 echarts.use([
   BarChart,
+  GraphChart,
   LineChart,
   PieChart,
   DatasetComponent,

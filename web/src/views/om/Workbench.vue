@@ -10,13 +10,17 @@ const user = ref(getUser('om'))
 const assetTotal = ref(null)
 
 // 模块落地状态：与后端实际实现一致，未实现的明确标注，不放假入口
+// 口径：state=ready 表示该模块前端页面、后端接口与主链路均已落地（P9 回归覆盖）
 const modules = [
   { name: '资产 CMDB', code: 'FR-OM-18/19/20', state: 'ready', note: '台账增删改查、依赖正反查、变更追溯', path: '/om/cmdb' },
-  { name: '监控观测', code: 'FR-OM-01~05', state: 'todo', note: '待 P3 落地' },
-  { name: '告警中心', code: 'FR-OM-06~10', state: 'ready', note: '收敛四步、P0-P4 分级、通知与自动成单', path: '/om/alerts' },
-  { name: '工单中心', code: 'FR-OM-11~14', state: 'partial', note: '告警自动成单已通，状态机与 SLA 待 P5' },
-  { name: '巡检与自动化', code: 'FR-OM-15~17/21~23', state: 'todo', note: '待 P6 落地（含审批前置）' },
-  { name: '报表与审计', code: 'FR-OM-24~29', state: 'todo', note: '待 P8 落地' },
+  { name: '探针台账', code: 'FR-CE-07/08/09', state: 'ready', note: '注册密钥认证、分组标签、心跳与离线判定', path: '/om/probes' },
+  { name: '监控观测', code: 'FR-OM-01~05', state: 'ready', note: '四类数据源接入、视图与大盘、拓扑下钻（受数据范围约束）', path: '/om/monitor' },
+  { name: '告警中心', code: 'FR-OM-06~10', state: 'ready', note: '收敛四步、P0-P4 分级、级-渠道通知、未响应升级、自动成单', path: '/om/alerts' },
+  { name: '工单中心', code: 'FR-OM-11~14', state: 'ready', note: '状态机、SLA 与超时升级、派单四要素、验收与评价', path: '/om/tickets' },
+  { name: '巡检中心', code: 'FR-OM-15~17', state: 'ready', note: '模板/计划/批次收口，异常出口仅「整改」与「转告警」', path: '/om/inspect' },
+  { name: '自动化运维', code: 'FR-OM-21~23', state: 'ready', note: '脚本库、审批前置、执行回读与自愈留痕', path: '/om/automation' },
+  { name: '报表中心', code: 'FR-OM-24~26', state: 'ready', note: '口径可下钻、收敛前后对比、按权限过滤', path: '/om/reports' },
+  { name: '权限与审计', code: 'FR-OM-27~29', state: 'ready', note: '角色+数据范围双条件、审计只写不改不删', path: '/om/permissions' },
 ]
 
 const scopeText = computed(() => {

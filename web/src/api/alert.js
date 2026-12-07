@@ -30,3 +30,23 @@ export function fetchAlert(alertNo) {
 export function triggerDispatchScan() {
   return request.post(`${BASE}/dispatch-scan`, null, { portal: 'om' })
 }
+
+/**
+ * 未响应升级策略与记录（FR-OM-08）。
+ * 时限权威值在策略表，后端缺该级别时用配置兜底并在 source 字段标明来源。
+ */
+export function fetchEscalationPolicies() {
+  return request.get(`${BASE}/escalation-policies`, { portal: 'om' })
+}
+
+export function updateEscalationPolicy(level, payload) {
+  return request.put(`${BASE}/escalation-policies/${level}`, payload, { portal: 'om' })
+}
+
+export function fetchEscalations(params) {
+  return request.get(`${BASE}/escalations`, { params, portal: 'om' })
+}
+
+export function triggerEscalationScan() {
+  return request.post(`${BASE}/escalation-scan`, null, { portal: 'om' })
+}

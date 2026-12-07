@@ -18,6 +18,25 @@ export function fetchRelations(ciNo, direction = 'forward', portal = 'om') {
   })
 }
 
+/**
+ * 变更记录（FR-OM-20 追溯）：类型、时间、操作人、关联工单，只读。
+ * 后端只提供读，没有改/删入口——追溯记录被改过就不再是证据。
+ */
+export function fetchAssetChanges(ciNo, limit = 20, portal = 'om') {
+  return request.get(`/cmdb/assets/${encodeURIComponent(ciNo)}/changes`, {
+    params: { limit },
+    portal,
+  })
+}
+
+/** 历史版本快照（FR-OM-20）：与 cmdb_ci.version 对应，可回查任意历史形态 */
+export function fetchAssetVersions(ciNo, limit = 10, portal = 'om') {
+  return request.get(`/cmdb/assets/${encodeURIComponent(ciNo)}/versions`, {
+    params: { limit },
+    portal,
+  })
+}
+
 /** 组织/机房/业务线字典与枚举 */
 export function fetchMeta(portal = 'om') {
   return request.get('/cmdb/meta', { portal })

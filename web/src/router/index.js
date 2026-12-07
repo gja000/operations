@@ -40,6 +40,13 @@ const routes = [
         meta: { title: '工作台' },
       },
       {
+        // 监控中心（FR-OM-01~05）：视图/大盘/曲线/拓扑/下钻，数据受可见范围约束
+        path: 'monitor',
+        name: 'om-monitor',
+        component: () => import('@/views/om/MonitorCenter.vue'),
+        meta: { title: '监控中心', permission: 'monitor:view' },
+      },
+      {
         path: 'cmdb',
         name: 'om-cmdb',
         component: () => import('@/views/om/CmdbAssets.vue'),
@@ -57,6 +64,48 @@ const routes = [
         name: 'om-alerts',
         component: () => import('@/views/om/AlertCenter.vue'),
         meta: { title: '告警中心', permission: 'alert:view' },
+      },
+      {
+        // 工单中心（FR-OM-11~14）：告警转单与手工建单同池排队（IR-06）
+        path: 'tickets',
+        name: 'om-tickets',
+        component: () => import('@/views/om/WorkOrders.vue'),
+        meta: { title: '工单中心', permission: 'ticket:view' },
+      },
+      {
+        // 巡检中心（FR-OM-15~17）：模板+周期+范围定义计划，异常出口只有整改与转告警
+        path: 'inspect',
+        name: 'om-inspect',
+        component: () => import('@/views/om/InspectCenter.vue'),
+        meta: { title: '巡检中心', permission: 'inspect:view' },
+      },
+      {
+        // 自动化运维（FR-OM-21~23）：脚本库 + 审批前置 + 执行归档（IR-04）
+        path: 'automation',
+        name: 'om-automation',
+        component: () => import('@/views/om/AutomationCenter.vue'),
+        meta: { title: '自动化运维', permission: 'automation:view' },
+      },
+      {
+        // 权限管理（FR-OM-27/28）：用户角色、角色权限、组织数据范围，变更写审计
+        path: 'permissions',
+        name: 'om-permissions',
+        component: () => import('@/views/om/PermissionManage.vue'),
+        meta: { title: '权限管理', permission: 'system:manage' },
+      },
+      {
+        // 报表中心（FR-OM-24~26）：口径取状态流转时间戳，可下钻核对
+        path: 'reports',
+        name: 'om-reports',
+        component: () => import('@/views/om/ReportCenter.vue'),
+        meta: { title: '报表中心', permission: 'report:view' },
+      },
+      {
+        // 审计日志（FR-OM-29）：只读，无删除入口（IR-05）
+        path: 'audit',
+        name: 'om-audit',
+        component: () => import('@/views/om/AuditLogs.vue'),
+        meta: { title: '审计日志', permission: 'audit:view' },
       },
     ],
   },
@@ -79,6 +128,34 @@ const routes = [
         name: 'es-home',
         component: () => import('@/views/es/EsHome.vue'),
         meta: { title: '我的首页' },
+      },
+      {
+        // 自助报障（FR-ES-01~03）：落工单中心排队，不另建通道（IR-06）
+        path: 'fault',
+        name: 'es-fault',
+        component: () => import('@/views/es/EsFault.vue'),
+        meta: { title: '我要报障' },
+      },
+      {
+        // 我的单据（FR-ES-07~09）：进度取工单状态，可催办与评价
+        path: 'tickets',
+        name: 'es-tickets',
+        component: () => import('@/views/es/EsMyTickets.vue'),
+        meta: { title: '我的单据' },
+      },
+      {
+        // 服务申请与审批（FR-ES-04~06）
+        path: 'service',
+        name: 'es-service',
+        component: () => import('@/views/es/EsService.vue'),
+        meta: { title: '服务申请' },
+      },
+      {
+        // 帮助中心与消息设置（FR-ES-10~12）
+        path: 'help',
+        name: 'es-help',
+        component: () => import('@/views/es/EsHelp.vue'),
+        meta: { title: '帮助中心' },
       },
     ],
   },

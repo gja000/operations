@@ -5,16 +5,22 @@ import {
   createAsset,
   deleteAsset,
   fetchAsset,
+  fetchAssetChanges,
   fetchAssets,
+  fetchAssetVersions,
   fetchMeta,
   fetchRelations,
   updateAsset,
 } from '@/api/cmdb'
 import { fetchProbesByIp } from '@/api/probe'
 import { getUser, hasPermission } from '@/api/session'
+import DiscoveryPanel from '@/components/DiscoveryPanel.vue'
 
 const user = getUser('om')
 const canWrite = computed(() => hasPermission(user, 'cmdb:write'))
+
+/** 拓扑发现回写（FR-CE-03）：探针发现 → 与台账比对 → 分类回写 */
+const discoveryRef = ref(null)
 
 const CI_TYPES = {
   APPLICATION: '应用',
@@ -36,6 +42,22 @@ const STATUS_TAG = {
   ALERT: 'danger',
   OFFLINE: 'info',
   MAINTENANCE: 'warning',
+}
+
+/* 变更类型（值域见 cmdb_ci_change.change_type 注释） */
+const CHANGE_TYPE = {
+  CREATE: '新建',
+  UPDATE: '修改',
+  DELETE: '删除',
+  RELATION: '关系变更',
+  IMPORT: '批量导入',
+}
+const CHANGE_TAG = {
+  CREATE: 'success',
+  UPDATE: 'primary',
+  DELETE: 'danger',
+  RELATION: 'warning',
+  IMPORT: 'info',
 }
 
 const loading = ref(false)
@@ -116,6 +138,8 @@ const drawer = reactive({
   forward: [],
   reverse: [],
   probes: [],
+  changes: [],
+  versions: [],
   tab: 'forward',
 })
 
@@ -126,27 +150,45 @@ async function openDetail(row) {
   drawer.forward = []
   drawer.reverse = []
   drawer.probes = []
+  drawer.changes = []
+  drawer.versions = []
   drawer.tab = 'forward'
   try {
     // 探针按资产 IP 关联：无 IP 的资产（如应用）不会有探针，直接跳过请求
     const probeTask = row.ip
       ? fetchProbesByIp(row.ip, 'om').catch(() => [])
       : Promise.resolve([])
-    const [asset, forward, reverse, probes] = await Promise.all([
+    const [asset, forward, reverse, probes, changes, versions] = await Promise.all([
       fetchAsset(row.ciNo, 'om'),
       fetchRelations(row.ciNo, 'forward', 'om'),
       fetchRelations(row.ciNo, 'reverse', 'om'),
       probeTask,
+      // 变更与版本是辅助信息：单独兜底为空数组，避免后端版本较旧（无此接口）时整个详情打不开
+      fetchAssetChanges(row.ciNo, 20, 'om').catch(() => []),
+      fetchAssetVersions(row.ciNo, 10, 'om').catch(() => []),
     ])
     drawer.asset = asset
     drawer.forward = forward || []
     drawer.reverse = reverse || []
     drawer.probes = probes || []
+    drawer.changes = changes || []
+    drawer.versions = versions || []
   } catch (e) {
     ElMessage.error(e?.response?.data?.message || '详情加载失败')
     drawer.open = false
   } finally {
     drawer.loading = false
+  }
+}
+
+/** 快照是原始 JSON 字符串：格式化后限长，避免抽屉里塞进整页 JSON */
+function prettyJson(text) {
+  if (!text) return '—'
+  try {
+    const str = JSON.stringify(JSON.parse(text), null, 2)
+    return str.length > 1200 ? `${str.slice(0, 1200)}\n…（已截断）` : str
+  } catch {
+    return String(text).slice(0, 1200)
   }
 }
 
@@ -290,7 +332,10 @@ onMounted(async () => {
         <h1>资产 CMDB</h1>
         <p>台账数据实时来自服务端，按你的角色权限与数据范围过滤</p>
       </div>
-      <el-button v-if="canWrite" type="primary" @click="openCreate">新建资产</el-button>
+      <div class="head-actions">
+        <el-button @click="discoveryRef?.open()">拓扑发现</el-button>
+        <el-button v-if="canWrite" type="primary" @click="openCreate">新建资产</el-button>
+      </div>
     </header>
 
     <section class="filters">
@@ -455,6 +500,73 @@ onMounted(async () => {
                 </li>
               </ul>
             </el-tab-pane>
+
+            <!-- 变更记录（FR-OM-20）：谁改的、改了什么、关联哪张工单 -->
+            <el-tab-pane :label="`变更（${drawer.changes.length}）`" name="change">
+              <el-timeline v-if="drawer.changes.length" class="change-line">
+                <el-timeline-item
+                  v-for="c in drawer.changes"
+                  :key="c.id"
+                  :timestamp="fmtTime(c.createdAt)"
+                  placement="top"
+                  :type="CHANGE_TAG[c.changeType] || 'info'"
+                >
+                  <div class="change-item">
+                    <div class="change-head">
+                      <el-tag :type="CHANGE_TAG[c.changeType] || 'info'" size="small" effect="light">
+                        {{ CHANGE_TYPE[c.changeType] || c.changeType }}
+                      </el-tag>
+                      <small>操作人 #{{ c.operatorUserId }}</small>
+                      <el-tag v-if="c.ticketId" size="small" type="info" effect="plain">
+                        工单 #{{ c.ticketId }}
+                      </el-tag>
+                    </div>
+                    <p v-if="c.remark" class="change-remark">{{ c.remark }}</p>
+                    <el-popover placement="left" :width="360" trigger="click">
+                      <template #reference>
+                        <el-button link type="primary" size="small">查看快照</el-button>
+                      </template>
+                      <div class="snapshot">
+                        <template v-if="c.beforeJson || c.afterJson">
+                          <div v-if="c.beforeJson" class="snapshot-block">
+                            <b>变更前</b>
+                            <pre>{{ prettyJson(c.beforeJson) }}</pre>
+                          </div>
+                          <div v-if="c.afterJson" class="snapshot-block">
+                            <b>变更后</b>
+                            <pre>{{ prettyJson(c.afterJson) }}</pre>
+                          </div>
+                        </template>
+                        <small v-else>本次没有留存快照</small>
+                      </div>
+                    </el-popover>
+                  </div>
+                </el-timeline-item>
+              </el-timeline>
+              <p v-else class="rel-empty tab-empty">暂无变更记录（新建或修改后会在此留痕）</p>
+            </el-tab-pane>
+
+            <!-- 历史版本（FR-OM-20）：保留版本快照，可回查任意历史形态 -->
+            <el-tab-pane :label="`版本（${drawer.versions.length}）`" name="version">
+              <ul v-if="drawer.versions.length" class="rel">
+                <li v-for="v in drawer.versions" :key="v.version">
+                  <b>v{{ v.version }}</b>
+                  <span>
+                    {{ v.version === drawer.asset.version ? '当前版本' : '历史版本' }}
+                  </span>
+                  <small>操作人 #{{ v.operatorUserId }} · {{ fmtTime(v.createdAt) }}</small>
+                  <el-popover placement="left" :width="360" trigger="click">
+                    <template #reference>
+                      <el-button link type="primary" size="small">快照</el-button>
+                    </template>
+                    <div class="snapshot">
+                      <pre>{{ prettyJson(v.snapshotJson) }}</pre>
+                    </div>
+                  </el-popover>
+                </li>
+              </ul>
+              <p v-else class="rel-empty tab-empty">暂无历史版本</p>
+            </el-tab-pane>
           </el-tabs>
         </template>
       </div>
@@ -538,6 +650,8 @@ onMounted(async () => {
         <el-button type="primary" :loading="editor.saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
+
+    <DiscoveryPanel ref="discoveryRef" />
   </div>
 </template>
 
@@ -553,6 +667,12 @@ onMounted(async () => {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .head h1 {
@@ -722,6 +842,78 @@ onMounted(async () => {
   color: #9fadbf;
   background: transparent;
   border-style: dashed;
+}
+
+/* 变更记录：时间线比表格省纵向空间，窄抽屉里可读性更好 */
+.change-line {
+  padding-left: 2px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.change-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.change-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.change-head small {
+  color: #9fadbf;
+  font-size: 11px;
+}
+
+.change-remark {
+  margin: 0;
+  color: #5f6f84;
+  font-size: 12.5px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+/* 快照浮层：长 JSON 限高滚动，不撑破抽屉 */
+.snapshot-block + .snapshot-block {
+  margin-top: 10px;
+}
+
+.snapshot-block b {
+  display: block;
+  margin-bottom: 4px;
+  color: #1b2a3d;
+  font-size: 12px;
+}
+
+.snapshot pre {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 220px;
+  overflow: auto;
+  background: #f7fafd;
+  border: 1px solid #eef2f9;
+  border-radius: 6px;
+  color: #3c4a5c;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.snapshot small {
+  color: #9fadbf;
+}
+
+/* 空态在 tab 内是 <p>，补上内边距与外边距复位 */
+.tab-empty {
+  display: flex;
+  margin: 0;
+  padding: 16px 12px;
+  border: 1px dashed #e4e9f2;
+  border-radius: 8px;
+  font-size: 12.5px;
 }
 
 /* 编辑器 */

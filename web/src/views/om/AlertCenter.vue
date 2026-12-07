@@ -1,7 +1,16 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { fetchAlert, fetchAlerts, fetchAlertStats, triggerDispatchScan } from '@/api/alert'
+import {
+  fetchAlert,
+  fetchAlerts,
+  fetchAlertStats,
+  fetchEscalationPolicies,
+  fetchEscalations,
+  triggerDispatchScan,
+  triggerEscalationScan,
+  updateEscalationPolicy,
+} from '@/api/alert'
 import { getUser, hasPermission } from '@/api/session'
 
 /**
@@ -167,9 +176,86 @@ function levelOf(v) {
   return LEVEL_TEXT[v] || `P${v}`
 }
 
+/* ---------------- 未响应升级（FR-OM-08） ---------------- */
+const policies = ref([])
+const escalations = ref([])
+const escalationLoading = ref(false)
+const escalating = ref(false)
+
+const policyDialog = reactive({
+  open: false,
+  saving: false,
+  level: 0,
+  afterMinutes: 0,
+  escalateRoles: '',
+  enabled: true,
+})
+
+async function loadEscalation() {
+  escalationLoading.value = true
+  try {
+    const [p, e] = await Promise.all([fetchEscalationPolicies(), fetchEscalations({ limit: 10 })])
+    policies.value = p || []
+    escalations.value = e || []
+  } catch {
+    // 无权限或网关不可用时静默，不影响告警列表本身
+  } finally {
+    escalationLoading.value = false
+  }
+}
+
+function minutesText(p) {
+  if (!p.enabled || p.afterMinutes < 0) return '不升级'
+  if (p.afterMinutes === 0) return '立即'
+  if (p.afterMinutes < 60) return `${p.afterMinutes} 分钟`
+  return `${Math.round(p.afterMinutes / 60)} 小时`
+}
+
+function editPolicy(p) {
+  policyDialog.level = p.level
+  policyDialog.afterMinutes = p.afterMinutes
+  policyDialog.escalateRoles = (p.roles || []).join(',')
+  policyDialog.enabled = p.enabled
+  policyDialog.open = true
+}
+
+async function savePolicy() {
+  policyDialog.saving = true
+  try {
+    await updateEscalationPolicy(policyDialog.level, {
+      afterMinutes: Number(policyDialog.afterMinutes),
+      escalateRoles: policyDialog.escalateRoles,
+      enabled: policyDialog.enabled,
+    })
+    ElMessage.success('升级策略已保存（变更已入审计）')
+    policyDialog.open = false
+    await loadEscalation()
+  } catch {
+    // 拦截器已提示
+  } finally {
+    policyDialog.saving = false
+  }
+}
+
+async function runEscalationScan() {
+  escalating.value = true
+  try {
+    const r = await triggerEscalationScan()
+    ElMessage.success(
+      `升级扫描完成：扫描 ${r.scanned}、升级 ${r.escalated}、已响应 ${r.responded}、未到时限 ${r.notDue}、失败 ${r.failed}`,
+    )
+    await loadEscalation()
+  } catch {
+    // 拦截器已提示
+  } finally {
+    escalating.value = false
+  }
+}
+
 onMounted(() => {
   load()
   loadStats()
+  loadEscalation()
 })
 </script>
 
@@ -214,6 +300,61 @@ onMounted(() => {
         <b class="lv-count">{{ stats.byLevel[lv - 1] || 0 }}</b>
       </div>
     </section>
+
+    <!-- 未响应升级（FR-OM-08）：时限权威值在策略表，表缺该级别时用配置兜底并标出来源 -->
+    <el-card v-loading="escalationLoading" shadow="never" class="esc">
+      <template #header>
+        <div class="esc-head">
+          <div>
+            <b>未响应升级</b>
+            <span class="esc-hint">通知后超过时限仍未接单 → 升级给负责人；P4 不强制升级</span>
+          </div>
+          <div class="esc-ops">
+            <el-button v-if="canHandle" size="small" :loading="escalating" plain @click="runEscalationScan">
+              立即升级扫描
+            </el-button>
+          </div>
+        </div>
+      </template>
+      <div class="esc-grid">
+        <div v-for="p in policies" :key="p.level" class="esc-cell">
+          <div class="esc-lv">P{{ p.level }}</div>
+          <div class="esc-min" :class="{ off: !p.enabled || p.afterMinutes < 0 }">{{ minutesText(p) }}</div>
+          <div class="esc-role">{{ (p.roles || []).join(' / ') || '未指定' }}</div>
+          <div class="esc-src">
+            <el-tag v-if="p.source === 'CONFIG'" size="small" type="warning" effect="plain">配置兜底</el-tag>
+            <el-tag v-else-if="p.source === 'DISABLED'" size="small" type="info" effect="plain">已停用</el-tag>
+            <el-button v-if="canHandle" text size="small" type="primary" @click="editPolicy(p)">调整</el-button>
+          </div>
+        </div>
+      </div>
+
+      <el-table v-if="escalations.length" :data="escalations" size="small" class="esc-table">
+        <el-table-column prop="alertNo" label="告警号" width="155" />
+        <el-table-column label="级别" width="70">
+          <template #default="{ row }">
+            <el-tag :type="LEVEL_TAG[row.level]" size="small">{{ levelOf(row.level) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="原因" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.reason || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="升级至" width="150">
+          <template #default="{ row }">{{ row.escalateRoles || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="送达" width="110">
+          <template #default="{ row }">
+            <el-tag :type="row.outcome === 'NOTIFIED' ? 'success' : 'danger'" size="small" effect="plain">
+              {{ row.channels || 'NONE' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="升级时间" width="160">
+          <template #default="{ row }">{{ fmtTime(row.escalatedAt) }}</template>
+        </el-table-column>
+      </el-table>
+      <div v-else class="esc-empty">暂无升级记录（达到时限且仍未响应的告警会出现在这里）</div>
+    </el-card>
 
     <section class="filters">
       <el-input
@@ -342,6 +483,26 @@ onMounted(() => {
         </template>
       </div>
     </el-drawer>
+
+    <el-dialog v-model="policyDialog.open" :title="`调整 P${policyDialog.level} 升级策略`" width="440px">
+      <el-form label-width="96px">
+        <el-form-item label="升级时限">
+          <el-input-number v-model="policyDialog.afterMinutes" :min="-1" :max="10080" :step="10" />
+          <div class="dlg-hint">分钟；0 表示立即升级，-1 表示不升级（P4 默认）</div>
+        </el-form-item>
+        <el-form-item label="升级至角色">
+          <el-input v-model="policyDialog.escalateRoles" placeholder="角色码，逗号分隔，如 OPS_MANAGER,SYS_ADMIN" />
+          <div class="dlg-hint">留空则使用配置兜底角色</div>
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="policyDialog.enabled" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="policyDialog.open = false">取消</el-button>
+        <el-button type="primary" :loading="policyDialog.saving" @click="savePolicy">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -571,10 +732,96 @@ onMounted(() => {
   line-height: 1.7;
 }
 
+.esc {
+  border: 1px solid #e4eaf4;
+  border-radius: 10px;
+}
+
+.esc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.esc-hint {
+  margin-left: 8px;
+  font-size: 11.5px;
+  color: #93a2b6;
+  font-weight: 400;
+}
+
+.esc-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 10px;
+}
+
+.esc-cell {
+  padding: 10px 12px;
+  border: 1px solid #eef2f9;
+  border-radius: 8px;
+  background: #fafcff;
+}
+
+.esc-lv {
+  font-size: 12px;
+  color: #8794a8;
+}
+
+.esc-min {
+  margin-top: 4px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #0e1a2b;
+}
+
+.esc-min.off {
+  color: #a5b2c4;
+  font-weight: 500;
+}
+
+.esc-role {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: #5a6a80;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.esc-src {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.esc-table {
+  margin-top: 12px;
+}
+
+.esc-empty {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: #93a2b6;
+}
+
+.dlg-hint {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: #93a2b6;
+  line-height: 1.5;
+}
+
 @media (max-width: 1100px) {
   .stats,
   .levels {
     grid-template-columns: repeat(3, 1fr);
+  }
+
+  .esc-grid {
+    grid-template-columns: repeat(2, 1fr);
   }
 }
 </style>

@@ -32,6 +32,14 @@ async function onLogout() {
       </div>
     </header>
 
+    <nav class="nav">
+      <router-link to="/es/home" class="nav-item">我的首页</router-link>
+      <router-link to="/es/fault" class="nav-item">我要报障</router-link>
+      <router-link to="/es/tickets" class="nav-item">我的单据</router-link>
+      <router-link to="/es/service" class="nav-item">服务申请</router-link>
+      <router-link to="/es/help" class="nav-item">帮助中心</router-link>
+    </nav>
+
     <main class="body">
       <router-view />
     </main>
@@ -102,5 +110,33 @@ async function onLogout() {
   max-width: 980px;
   margin: 0 auto;
   padding: 24px 20px 40px;
+}
+
+.nav {
+  display: flex;
+  gap: 6px;
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 10px 20px 0;
+  border-bottom: 1px solid #e4eaf4;
+}
+
+.nav-item {
+  padding: 8px 12px;
+  border-radius: 8px 8px 0 0;
+  font-size: 13px;
+  color: #5a6a80;
+  text-decoration: none;
+}
+
+.nav-item:hover {
+  background: #f2f6fd;
+  color: #1a6fe8;
+}
+
+.nav-item.router-link-active {
+  color: #1a6fe8;
+  font-weight: 600;
+  background: #eef5ff;
 }
 </style>
