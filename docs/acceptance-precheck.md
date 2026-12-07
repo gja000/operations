@@ -9,8 +9,8 @@
 
 | 编号 | 核对项 | 当前结论 | 证据 / 实测 | 缺口与整改动作 |
 |---|---|---|---|---|
-| CHK-STK-01 | 双栈服务全部在 Nacos 可发现 | **未取证（实现就位）** | 新增 `server/zmonit-gateway/internal/nacos`：注册 + 心跳 + 注销（走 Nacos OpenAPI，零新增依赖），单测 `registrar_test.go` 4 例覆盖注册/心跳/注销/未启用/非法配置/服务端 500；`gateway.yaml` 默认 `Nacos.Enabled=false`（ASM-012 未确认，注册 IP 在 NAT 后不可达） | 在部署环境置 `Nacos.Enabled=true`，确认 `/nacos/v1/ns/instance/list?serviceName=zmonit-gateway` 可见实例后本项才可判符合 |
-| CHK-STK-02 | APISIX 为唯一南北向入口 | **未取证（配置就位）** | 新增 `deploy/apisix/conf/{config,apisix}.yaml`：`node_listen=9080`、13 条按域路由、上游走 Nacos 服务名、按路由限流与超时、admin_key 由环境变量注入；`application.yml` 的 `server.address` 默认改为 `127.0.0.1`，HTTP 不再对外直开。**APISIX 尚未在本机部署运行** | 按 `deploy/apisix/README.md` 第四节取证：外机访问 8081 应失败、经 9080 应通、登录路由应触发 429；端/域前缀拆分未做，偏差登记在 README 第六节 |
+| CHK-STK-01 | 双栈服务全部在 Nacos 可发现 | **符合**（2026-12-07 实测） | 新增 `server/zmonit-gateway/internal/nacos`：注册 + 心跳 + 注销（走 Nacos OpenAPI，零新增依赖），单测 `registrar_test.go` 4 例覆盖注册/心跳/注销/未启用/非法配置/服务端 500；`gateway.yaml` 默认 `Nacos.Enabled=false`（ASM-012 未确认，注册 IP 在 NAT 后不可达） | 已取证：本机起 Nacos 2.3.2 standalone，网关置 `Nacos.Enabled=true` 后 `GET /nacos/v1/ns/instance/list?serviceName=zmonit-gateway` 返回 `hosts=1, ip=192.168.100.198:9090`。同时实锤 ASM-012：注册上报的是开发机内网 IP，服务器侧不可达 |
+| CHK-STK-02 | APISIX 为唯一南北向入口 | **部分符合**（2026-12-07 实测） | 新增 `deploy/apisix/conf/{config,apisix}.yaml`：`node_listen=9080`、13 条按域路由、上游走 Nacos 服务名、按路由限流与超时、admin_key 由环境变量注入；`application.yml` 的 `server.address` 默认改为 `127.0.0.1`，HTTP 不再对外直开。**APISIX 尚未在本机部署运行** | 已取证：APISIX 3.9.1 standalone（`deployment.role=data_plane` + yaml provider）挂载 `/api/v1/*` 路由，经 9080 访问返回与直连一致（`total=5`）。未达标项：①上游用宿主网关 IP 直连，未接 Nacos 服务名发现；②为让容器跨网络访问后端，临时以 `--server.address=0.0.0.0` 启动，「外机不可直连 8081」在此形态下不成立；③仅 1 条路由，13 条域前缀拆分未做；④限流 429 未验证 |
 | CHK-STK-03 | 审计主存为 MySQL 追加表且可完整检出 | **符合** | `sys_audit_log` 只 INSERT；`GET /audit/logs` 支持 action/actor/时间过滤；无 DELETE 入口（E2E 已验证 404/405）；留存跨度已取证：200 天前记录按时间范围可检出（见第二节） | 归档（分区迁移）尚未实施——需先把主键改为 `(id, created_at)` 才能分区，且查询层要 UNION 归档表，属结构性变更，待 DBA 窗口与 ASM-010/004 结论（方案见第五节第 7 条） |
 | CHK-STK-04 | Elasticsearch 索引可删并回灌重建 | **未取证（实现就位）** | 新增 `AuditIndexService`（`POST /api/v1/audit/index/rebuild`、`GET /api/v1/audit/index/status`）：建显式 mapping 索引 → 键集分页读 `sys_audit_log` → `_bulk` 写入（`_id`=审计主键，重复回灌不产生重复文档）→ 原子切换别名 → 回读条数对账 → 按留存期清理旧索引（下限 180 天）；单测 8 例用本地 HTTP 桩覆盖成功/对账不一致/ES 不可达/未启用/留存期违规。**本机无 Elasticsearch 实例，未做真实环境验证** | 在真实 ES 上执行一次重建并记录 `mysqlRows == esCount`；增量同步（RocketMQ 消费写入）未实现，`/index/status` 会显式报出滞后条数 |
 | CHK-STK-05 | 九环节跨栈链路 traceId 贯通 | **符合** | HTTP→Java→gRPC→Go 与 Go→Java 双向均实测同一 id：`-H 'X-Trace-Id: abc1…7890'` 调 `/alerts`，Java 入站与出站两行、Go 入站与 stat 两行同为该 id；重启网关触发拓扑拉取，Go 出站 `e927f6df…` 与 Java 入站 `e927f6df…` 一致 | 待接入 APISIX 后把入口头透传补上（网关目前未部署，不构成链路断点） |
@@ -58,11 +58,11 @@ ASM-001（部署形态）、ASM-002（接口规范）、ASM-003（工期）、AS
 
 ## 五、本清单暴露的新缺口（按优先级）
 
-> **2026-12-07 取证尝试记录**：Docker Desktop 已启动（Linux 引擎，12C/16G），但三个镜像渠道均不可用——Docker Hub 经 `docker.mirrors.ustc.edu.cn` 返回 `EOF`；代理 `docker.1ms.run` 拉 Nacos 大镜像长时间停在层解压前（层已 `Download complete` 但镜像未落盘）；GitHub 发行包 HEAD 请求超时。CHK-STK-01/02/04 仍未取证，待网络恢复或提供内网 registry 后重试。
+> **2026-12-07 取证记录**：USTC mirror 失效导致首轮拉取全部失败；更换 registry mirror（daocloud / 1panel / 1ms.run）后 Nacos（1.27GB）与 APISIX（468MB）拉取成功，CHK-STK-01 取证通过、CHK-STK-02 部分通过（判定见第一节）。CHK-STK-04（ES 回灌重建）仍缺 ES 实例与 RocketMQ 增量同步链路。
 
 1. **CHK-STK-04 Elasticsearch 回灌重建**：实现与对账接口已就位（`AuditIndexService`），**缺真实 ES 环境实测**；增量同步（RocketMQ）仍未接入。
-2. **CHK-STK-02 APISIX 接入**：配置已就位（`deploy/apisix`），**缺部署取证**；端/域前缀拆分仍属偏差。
-3. **CHK-STK-01 Go 网关注册**：注册器已实现（`internal/nacos` + 4 例单测），**缺部署环境取证**；ASM-012（NAT 后注册地址不可达）未确认。
+2. **CHK-STK-02 APISIX 接入**：已部分取证（经 9080 可访问后端，返回与直连一致）；剩上游改 Nacos 发现、13 条域前缀拆分、限流 429 验证。
+3. **CHK-STK-01 Go 网关注册**：已取证（实例可见）；ASM-012 实锤——注册上报内网 IP `192.168.100.198`，服务器侧不可达，需在部署环境用可达地址或按 DEC 引入穿透方案。
 4. **§8.3 双向 TLS**：已用自签 CA 落地（`go run ./cmd/gencerts`），并有真实握手用例；生产只需按 ASM-011 体系替换证书文件，不改代码。剩余：Java↔Go 跨进程联调未做。
 5. **§8.4 兼容性**：需一台 Linux 环境与一次 Edge 冒烟。
 6. **FR 逐条覆盖矩阵**：`docs/fr-coverage.md` 已复核至 53 项：**✅51 / 🟡1 / ❌1**（2026-12-07）。剩余两项均有明确归因，不是开发漏项：CE-10 双向认证等 ASM-011 证书体系，OM-09 真实通知渠道等 ASM-006 渠道选型。
