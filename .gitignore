@@ -30,11 +30,17 @@ go.work.sum
 /logs
 *.pprof
 
+# 临时脚本与意外产物（不得入库）
+db/tmp_*.sql
+/$null
+
 # 前端（web/）
 web/node_modules/
 web/dist/
 web/.vite/
 web/npm-debug.log*
+web/build.log
+web/*.log
 .playwright-cli/
 
 # 后端 Java（server/）
