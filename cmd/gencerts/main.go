@@ -17,7 +17,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/gja000/operations/server/internal/tlsutil"
+	"github.com/gja000/operations/internal/tlsutil"
 )
 
 func main() {

@@ -7,7 +7,7 @@ package config
 import (
 	"errors"
 
-	"github.com/gja000/operations/server/internal/tlsutil"
+	"github.com/gja000/operations/internal/tlsutil"
 )
 
 type Config struct {

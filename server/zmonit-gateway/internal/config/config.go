@@ -5,7 +5,7 @@ package config
 import (
 	"errors"
 
-	"github.com/gja000/operations/server/internal/tlsutil"
+	"github.com/gja000/operations/internal/tlsutil"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/nacos"
 	"github.com/zeromicro/go-zero/zrpc"
 	"google.golang.org/grpc/credentials"

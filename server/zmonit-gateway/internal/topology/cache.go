@@ -22,7 +22,7 @@ import (
 	"time"
 
 	cmdbv1 "github.com/gja000/operations/api/cmdb/v1"
-	"github.com/gja000/operations/server/internal/tlsutil"
+	"github.com/gja000/operations/internal/tlsutil"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/tracex"
 	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc"

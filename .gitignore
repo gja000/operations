@@ -34,6 +34,11 @@ go.work.sum
 db/tmp_*.sql
 /$null
 
+# 本地自签证书（含私钥，禁止入库；由 cmd/gencerts 生成，G-17）
+/certs/
+certs/
+*.pem.key
+
 # 前端（web/）
 web/node_modules/
 web/dist/

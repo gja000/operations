@@ -26,7 +26,7 @@
 | CE-07 | 注册密钥认证 | `Register`、`equalHash` 常量时间比较、`PROBE_KEY_PEPPER` 注入 | 单测 `TestRegisterEnforcesKeyAndNonce`（白名单外拒注册、错密钥拒、库内只存摘要）+ `gateway_guard_test.go` 入口校验 | ✅ |
 | CE-08 | 心跳、离线阈值与离线告警 | `Heartbeat`、`watchdog` 离线看门狗、阈值配置化 | 单测 `TestHeartbeatBindsCredentialToProbe`（凭据挪用被拒、周期下发）+ `TestScanMarksOfflineAndNotifiesOnce`（置离线、只告警一次、恢复清标记） | ✅ |
 | CE-09 | 分组标签纳管与远程升级可回退 | `group_name`/`tags` 落库、`UPGRADE` 任务、`-rollback-upgrade` | 单测 `upgrade_test.go` 7 例（原子替换+保留 .old、校验和不符不动文件、缺校验和拒装、超限中止、回退还原）+ 注册用例断言 group/tags 落库 | ✅ |
-| CE-10 | 采集与指令双向认证（mTLS） | `server/internal/tlsutil`（双向证书装配）、网关 `Tls` 配置、探针 `TLSCAFile/TLSCertFile/TLSKeyFile`、Java `GrpcClientConfig`/`GrpcServerConfig`（`ClientAuth.REQUIRE`）、`cmd/gencerts` 自签工具 | 真实握手 `TestMutualTLSHandshake` 3 例（带证书握手成功 / 明文客户端被拒 / 只有 CA 无客户端证书被拒）+ `TestTlsConfigIsParsed` / `TestTlsDisabledSkipsFileCheck`（yaml 字段生效、缺项拒绝启动）；mvn 78 例通过 | ✅（Go 侧已实测；Java↔Go 跨进程未联调） |
+| CE-10 | 采集与指令双向认证（mTLS） | `server/internal/tlsutil`（双向证书装配）、网关 `Tls` 配置、探针 `TLSCAFile/TLSCertFile/TLSKeyFile`、Java `GrpcClientConfig`/`GrpcServerConfig`（`ClientAuth.REQUIRE`）、`cmd/gencerts` 自签工具 | 真实握手 `TestMutualTLSHandshake` 3 例（带证书握手成功 / 明文客户端被拒 / 只有 CA 无客户端证书被拒）+ `TestTlsConfigIsParsed` / `TestTlsDisabledSkipsFileCheck`（yaml 字段生效、缺项拒绝启动）；mvn 78 例通过 | ✅（含跨进程实测：Java 出示客户端证书调用 Go 网关 `/ce/probes` 成功返回 5 条） |
 | CE-11 | 一次性凭据防重放、缓存淘汰留痕 | 短期凭据表、`ce_probe_nonce` 唯一键、`enforceCacheLimit` 留痕 | 单测 `TestRegisterEnforcesKeyAndNonce`（同一 nonce 重放 → PermissionDenied）+ `TestNewNonceIsRandomAndFixedWidth`（200 次无重复）+ `TestEnforceCacheLimitReportsEvent` | ✅ |
 | CE-12 | 断网本地缓存、恢复补传、去重不丢数 | `agent/internal/cache`、`uk_report_dedup`、`DedupKey` | 单测 5 例（`TestRunTaskCachesReportWhenUploadFails`、`TestFlushCache*` 等） | ✅ |
 
