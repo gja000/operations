@@ -1,0 +1,136 @@
+# APISIX 路由（standalone 模式，由 conf/config.yaml 的 config_provider: yaml 加载）
+#
+# 设计口径（AGENTS.md §0.10「APISIX」）：
+#   1. 所有外部流量唯一入口，后端不直接对前端暴露端口；
+#   2. 路由按域分前缀且含版本段（当前为 /api/v1/<域>/*，版本段已有，端/域前缀拆分见 README 的偏差声明）；
+#   3. 上游走 Nacos 服务名，禁止写死后端 IP 列表；
+#   4. 按路由限流与超时；访问日志带 traceId 且脱敏。
+#
+# 后端实际路径见 server/zmonit-cmdb 各 Controller 的 @RequestMapping（/api/v1/<域>）。
+
+services:
+  # 后端统一服务：Java / Spring Cloud（DEC-001 微服务框架 B）
+  - id: zmonit-cmdb
+    name: zmonit-cmdb-http
+    upstream:
+      type: roundrobin
+      scheme: http
+      pass_host: node
+      discovery_type: nacos
+      service_name: zmonit-cmdb     # Nacos 服务名（spring.application.name）
+    plugins:
+      # 兜底限流：按来源 IP 每秒 50 次、突发 20；超限返回 429 而不是拖垮后端
+      limit-req:
+        rate: 50
+        burst: 20
+        key: remote_addr
+        key_type: var
+        rejected_code: 429
+
+routes:
+  # ---------------- 认证（三端共用登录，单独收紧限流防撞库） ----------------
+  - id: zmonit-auth
+    name: auth
+    uri: /api/v1/auth/*
+    service_id: zmonit-cmdb
+    timeout: { connect: 3, send: 5, read: 5 }
+    plugins:
+      limit-req: { rate: 5, burst: 5, key: remote_addr, key_type: var, rejected_code: 429 }
+
+  # ---------------- OM 端：监控观测（FR-OM-01~05） ----------------
+  - id: zmonit-om-monitor
+    name: om-monitor
+    uri: /api/v1/monitor/*
+    service_id: zmonit-cmdb
+    timeout: { connect: 3, send: 10, read: 10 }
+
+  # ---------------- OM 端：告警（FR-OM-06~10），含探针/外部系统告警接入口 ----------------
+  - id: zmonit-om-alerts
+    name: om-alerts
+    uri: /api/v1/alerts/*
+    service_id: zmonit-cmdb
+    timeout: { connect: 3, send: 10, read: 10 }
+
+  # ---------------- OM 端：工单（FR-OM-11~14） ----------------
+  - id: zmonit-om-tickets
+    name: om-tickets
+    uri: /api/v1/tickets/*
+    service_id: zmonit-cmdb
+    timeout: { connect: 3, send: 10, read: 10 }
+
+  # ---------------- OM 端：巡检（FR-OM-15~17） ----------------
+  - id: zmonit-om-inspect
+    name: om-inspect
+    uri: /api/v1/inspect/*
+    service_id: zmonit-cmdb
+    timeout: { connect: 3, send: 15, read: 15 }
+
+  # ---------------- OM 端：资产 CMDB 与探针台账（FR-OM-18~20） ----------------
+  - id: zmonit-om-cmdb
+    name: om-cmdb
+    uri: /api/v1/cmdb/*
+    service_id: zmonit-cmdb
+    timeout: { connect: 3, send: 15, read: 15 }
+
+  # ---------------- OM 端：自动化与审批（FR-OM-21~23） ----------------
+  - id: zmonit-om-automation
+    name: om-automation
+    uri: /api/v1/automation/*
+    service_id: zmonit-cmdb
+    timeout: { connect: 3, send: 15, read: 15 }
+
+  # ---------------- OM 端：报表（FR-OM-24~26） ----------------
+  - id: zmonit-om-reports
+    name: om-reports
+    uri: /api/v1/reports/*
+    service_id: zmonit-cmdb
+    timeout: { connect: 3, send: 20, read: 20 }
+
+  # ---------------- OM 端：权限与审计（FR-OM-27~29） ----------------
+  - id: zmonit-om-audit
+    name: om-audit
+    uri: /api/v1/audit/*
+    service_id: zmonit-cmdb
+    timeout: { connect: 3, send: 15, read: 15 }
+
+  # ---------------- CE 端：探针管理与发现（FR-CE-03/07/09） ----------------
+  - id: zmonit-ce
+    name: ce
+    uri: /api/v1/ce/*
+    service_id: zmonit-cmdb
+    timeout: { connect: 3, send: 10, read: 10 }
+
+  # ---------------- CE 端：资产发现回写（FR-CE-03） ----------------
+  - id: zmonit-discovery
+    name: discovery
+    uri: /api/v1/discovery/*
+    service_id: zmonit-cmdb
+    timeout: { connect: 3, send: 20, read: 20 }
+
+  # ---------------- ES 端：员工自助（FR-ES-01~12） ----------------
+  - id: zmonit-es
+    name: es-portal
+    uri: /api/v1/es/*
+    service_id: zmonit-cmdb
+    timeout: { connect: 3, send: 10, read: 10 }
+
+  # ---------------- 系统：权限与角色维护（非业务） ----------------
+  - id: zmonit-system
+    name: system
+    uri: /api/v1/system/*
+    service_id: zmonit-cmdb
+    timeout: { connect: 3, send: 5, read: 5 }
+
+  # ---------------- 探活：只放行 GET /actuator/health，供 APISIX 自身与外部探针调用 ----------------
+  # 仅暴露 health/info 两个端点（见 application.yml management.endpoints.web.exposure.include），
+  # 不暴露 metrics/env 等敏感端点。
+  - id: zmonit-actuator-health
+    name: actuator-health
+    uri: /actuator/health
+    methods: [GET]
+    service_id: zmonit-cmdb
+    timeout: { connect: 2, send: 3, read: 3 }
+
+# 注意：探针接入（gRPC 9090）与 CMDB 拓扑导出（gRPC 9091）不经过 APISIX——
+# 它们是内部/探针专用通道，不是「外部系统调用」的南北向入口，不得在此暴露。
+#END

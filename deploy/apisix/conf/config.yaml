@@ -1,0 +1,49 @@
+# APISIX 3.x 独立模式配置（standalone / config_provider: yaml）
+#
+# 定位（AGENTS.md §0.10「APISIX」）：前端、第三方回调、外部系统调用的唯一南北向入口。
+# 形态：纯二进制部署（官方 tar 包 / RPM），不依赖容器编排资源（ASM-001 部署形态未确认）。
+#
+# 敏感项：admin_key 由环境变量 APISIX_ADMIN_KEY 注入，仓库内不出现明文（G-17 / CHK-STK-11）。
+# 若部署时不需要 Admin API（standalone 模式通常不需要），把 apisix.enable_admin 置 false 即可。
+
+apisix:
+  node_listen: 9080          # 唯一对外端口；后端 8081 只绑本机（见 cmdb application.yml server.address）
+  enable_ipv6: false
+  enable_admin: true         # 改成 false 可关掉 Admin API，跳过 admin_key 注入
+  allow_admin:
+    - 127.0.0.0/24           # Admin API 只允许本机，禁止对公网开放
+  admin_key:
+    - name: admin
+      key: $ENV://APISIX_ADMIN_KEY
+      role: admin
+
+deployment:
+  role: traditional
+  role_traditional:
+    config_provider: yaml    # 路由来自 conf/apisix.yaml，不走 etcd
+  admin:
+    admin_listen:
+      ip: 127.0.0.1
+      port: 9180
+
+# 注册发现：与 Java/Go 侧共用同一个 Nacos（§0.10「Nacos」）。
+# 上游按服务名解析，禁止在 APISIX 里写死后端 IP 列表。
+discovery:
+  nacos:
+    host:
+      - $ENV://NACOS_ADDR_HTTP   # 形如 http://127.0.0.1:8848
+    prefix: /nacos/v1
+    fetch_interval: 30           # 服务实例刷新周期（秒）
+    weight: 100
+    timeout:
+      connect: 2000
+      send: 2000
+      read: 5000
+
+nginx_config:
+  error_log_level: warn
+  http:
+    access_log: true
+    # 访问日志不记 Authorization / Cookie（§0.10「日志记 Authorization/Cookie」为禁止项）。
+    # APISIX 默认日志格式不含请求头；如需 traceId，用插件或自定义 log_format，勿整包打印头部。
+  worker_processes: auto

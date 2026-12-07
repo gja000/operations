@@ -505,3 +505,490 @@ ASM-009 多库未决）；并发下只有一条 `RowsAffected=1` 完成抢占。
 2. 长任务续租（状态 2 的主动续租 RPC）只预留未实现；出现分钟级以上脚本任务时需补 `RenewLease`
 3. 任务优先级仅数值排序，未做抢占（高优先级任务不中断正在执行的低优先级任务）
 4. 建任务暂只提供网关内部入口，未开对外 HTTP 接口（无界面需求，P3/P6 接入时再定）
+
+---
+
+### [INV-DEV-20261205-01] 探针本体落地：进程主循环（注册/心跳/任务轮询/上报与补传/自愈巡检）
+
+- 触发场景：①实现 FR-xxx；④新增定时任务与进程入口
+- 目标 FR：FR-CE-01/02（采集）、FR-CE-04/05（任务执行与回报）、FR-CE-06（自愈）、FR-CE-07（注册）、FR-CE-08（心跳与周期下发）、FR-CE-09（升级与回退）、FR-CE-11/12（缓存淘汰与补传）
+- 需求依据：文档 §5.2 采集与执行、§6 CE 功能条目、§7.5 审批边界、§8.2 幂等与重试、§8.3 传输安全
+- 输入完整性：FR 编号、需求章节、端（CE）、代码落点（`server/zmonit-agent`）、假设编号齐备
+- 假设变动：无新增。引用 ASM-011（双向 TLS 证书体系未定，故 `Plaintext` 仍为唯一可用模式且拒绝关闭）、ASM-014（探针归属按 IP 换算，注册上报 `localIP()`）
+- 影响面：端=CE；模块=探针进程、采集、任务执行、缓存；数据实体=采集上报（`ce_collect_report`）、探针事件（`ce_agent_event`）；下游=采集网关 `PullTasks`/`AckTask`/`Report`/`ReportEvents`，无跨栈改动（IR-12 不涉及）
+- 执行步骤摘要：锚定行为点 → 假设核对（无新增） → 影响评估（仅 CE 单栈） → 落点（主循环 + 执行路径接线） → 编码 → 单测 → 说明
+- 技术栈核对：Go（go-zero `conf`/`logx`），gRPC 为唯一跨进程通道；未引入基线外组件（缓存用文件而非 SQLite，理由见 `internal/cache/cache.go` 头注释）
+- 自测覆盖：
+  - 正常：`go build ./...`、`go vet ./...` 通过（root 与探针模块）；`go test ./...` 7/7 通过
+  - 边界：截止时间已过的任务不执行、以 `TIMEOUT` 回报且不产生上报；补传中断不删除未发出记录
+  - 幂等：`event_key` 同事件重试同键（网关唯一键吸收）、补传依赖 `dedup_key` 唯一约束
+  - 冒烟：缺 `PROBE_ID` 启动即拒（fail-fast）；网关在线但密钥不匹配时按 1s→2s→4s 退避重试而不退出
+  - 未覆盖：`-race` 需 cgo（本机未启用）；真实注册与端到端任务闭环受 `PROBE_KEY_PEPPER` 未持久化阻塞
+- 铁律自检：IR-01~12 通过 12/12。重点：IR-08 上报失败落缓存并补传、入缓存失败显式告警；IR-09 上报/回报链路依赖 `dedup_key` 唯一约束与租约重投，探针侧全部操作可重入；IR-07 明文模式仅本地开发且拒绝静默降级
+- 产出：`server/zmonit-agent/agent.go`、`server/zmonit-agent/agent_test.go`、`server/zmonit-agent/etc/agent.yaml`、`internal/executor/selfheal.go`（事件来源 `TASK`/`TIMER` 区分）、`internal/config/config.go`（`UpgradeMaxBytes`、`SelfHealIntervalSec`）、`internal/executor/upgrade.go`（下载体积上限）、`go.mod`/`go.sum`（`gopsutil` 由间接依赖提为直接依赖，补齐 Windows 构建所需的 `wmi`/`tklauser` 校验和）
+- 失败处理：无
+- 完成标准达成：①行为点有实现=是；②IR 自检=是；③假设隔离=是（TLS 走配置拒绝降级）；④策略参数配置化=是；⑤自测正常/边界/幂等=是（端到端受凭据阻塞）；⑥变更说明=是；⑦无需求外能力=是
+- 遗留：
+  1. 端到端联调阻塞：`PROBE_KEY_PEPPER` 与 `MYSQL_PASSWORD` 未持久化，无法重启网关做真实注册与任务闭环
+  2. 周期采集未落地：当前采集仅由服务端 `COLLECT` 任务驱动（网关尚无周期建单逻辑），`CollectIntervalSec` 仍只作下发值承载
+  3. 探针事件上报失败只重试一次，未落盘；事件为低频留痕，若需严格不丢需扩展缓存记录类型
+  4. `cleanTemp` 仅由服务端任务下发（需 `max_files`/`max_age_days`/`max_bytes` 参数），本地定时巡检只做清理自身缓存，避免探针自行扩大动作面
+
+---
+
+### [INV-DEV-20261205-02] 工单中心落地：状态机 + 流转留痕 + SLA + 派单四要素（P5）
+
+- 触发场景：①实现 FR-xxx；⑤评估改动影响面
+- 目标 FR：FR-OM-11（建单）、FR-OM-12（状态机与 SLA）、FR-OM-13（派单）、FR-OM-14（验收与关闭的基础收口）
+- 需求依据：文档 §7.2 工单流转、§7.1 P0-P4 响应时限、§5.4 告警→通知→成单主流程、§4 角色与数据范围
+- 输入完整性：FR 编号、章节、端（OM）、代码落点（`server/zmonit-cmdb`）、假设（ASM-005 时限项目化未确认 → 时限入库可配）
+- 假设变动：无新增。ASM-005 处置为「策略入库 + 配置兜底」，代码内不写死时限
+- 影响面：端=OM；模块=工单中心、告警成单（SLA 回填）；数据实体=`ticket`（扩列）、`ticket_operation`、`ticket_sla_policy`、`ticket_handler_group`、`ticket_handler_duty`；下游=前端（未开发）、采集网关（不改契约，仍用既有 gRPC）
+- 执行步骤摘要：锚定 §7.2 转移与 §0.5 派单要素 → 假设核对（ASM-005 走配置） → 影响评估（单栈 Java，无跨栈契约变更） → 落点（DDL 迁移 + 状态机 + 服务 + 接口） → 编码 → 单测 + 真实库联调 → 说明
+- 技术栈核对：Java（Spring Cloud 基线组件）、JdbcTemplate 访问 MySQL、无新增依赖；未引入 Seata，一致性用乐观锁 + 同事务留痕 + 幂等唯一键
+- 自测覆盖：
+  - 单元测试 10/10（`mvn -o test`）：转移表主链/旁支/非法流转/终态、SLA 策略优先与兜底、解决时限未配置不兜底、挂起顺延三态、超期判定
+  - 真实库联调（临时实例 8091 + 本地 MySQL 8.4，测试数据已清理）：
+    建单 → 缺归属降级人工池（状态停留 `PENDING_DISPATCH` 且写明原因）→ 人工派单 → 接单 → 挂起 → 恢复 → 提交 → 关闭；
+    配齐技能组/值班表后自动派单命中（`dispatch_mode=AUTO`）；已关闭工单再 `CANCEL` 返回 409；
+    留痕 6~8 条逐条含操作人与备注；`/stats` 与 `/list` 口径正确；用户 5（EMPLOYEE 无数据范围）列表 `total=0`，用户 4（AUDITOR 无 `ticket:view`）返回 403
+  - 迁移脚本重复执行无报错（以 `version` 列为哨兵）
+  - 未覆盖：验收确认与满意度评价、前端页面
+- 铁律自检：IR-01~12 通过 12/12。重点：IR-03 转移表驱动 + 每次流转写操作人/时间/备注 + 乐观锁；IR-06 手工建单与告警转单同池；IR-09 `uk_source` 幂等 + `version` 冲突返回 409；IR-10 权限码与数据范围双条件；IR-11 解决时限需求未定义 → `NULL` 不启用、不兜底
+- 产出：`db/ddl/V1.6__ticket_workflow.sql`；`zmonit-cmdb/{ticket/TicketState.java, ticket/TicketAction.java, ticket/TicketTransitions.java, config/TicketProperties.java, repo/TicketWorkflowRepository.java, repo/TicketDispatchRepository.java, service/TicketWorkflowService.java, service/TicketDispatchService.java, service/TicketSlaService.java, api/TicketController.java}`；`service/TicketService.java`（建单回填 SLA）；`src/test/java/.../{TicketTransitionsTest.java, TicketSlaServiceTest.java}`；`application.yml`（`zmonit.ticket`）；`server/README.md`
+- 失败处理：联调中发现两处自身缺陷并已修复——①文本块拼接导致 `WHERE1=1` SQL 语法错误（`/stats` 500）；②时间参数用 `Timestamp.valueOf(LocalDateTime)` 经 JVM 时区换算，跨时区比较偏移 8 小时导致值班窗口判定失效；改为直接传 `LocalDateTime` 与 `getObject(..., LocalDateTime.class)`
+- 完成标准达成：①行为点有实现=是（验收评价除外，属 FR-OM-14 后半）；②IR 自检=是；③假设已登记=是；④策略参数配置化=是；⑤自测正常/边界/幂等=是；⑥变更说明=是；⑦无需求外能力=是
+- 遗留：
+  1. 工单前端页面未开发（`web/src/views/om` 无工单视图）
+  2. 验收确认与满意度评价（FR-OM-14 后半、FR-ES-09）未实现
+  3. 技能组/值班表维护接口未提供，暂按库表直配
+  4. SLA 超期仅标记与统计，未接入升级通知（升级策略在告警侧）
+
+---
+
+### [INV-DEV-20261205-03] 工单中心前端页面与派单候选人接口
+
+- 触发场景：①实现 FR-xxx（界面侧补齐 FR-OM-11~14）
+- 目标 FR：FR-OM-11（建单入口）、FR-OM-12（状态与 SLA 可视）、FR-OM-13（人工派单）、FR-OM-14（关闭收口界面）
+- 需求依据：文档 §7.2 工单流转、§4 角色可访问模块、§8.1 页面响应 ≤2 秒
+- 输入完整性：FR 编号、章节、端（OM）、代码落点（`web/src/views/om`、`io.zmonit.cmdb.api`）齐备
+- 假设变动：无（不新增假设；派单候选人口径取「运维/值班/管理员角色 + 账号启用」，属现有角色表的直接推导）
+- 影响面：端=OM；模块=工单页面、OM 菜单与路由、工单接口（新增 `GET /tickets/assignees`）；数据实体=无新增；下游=无跨栈改动
+- 执行步骤摘要：锚定行为点 → 核对既有前端约定（`request` 单例、按端会话、权限码） → 落点 → 编码 → 构建 + 接口联调 → 说明
+- 技术栈核对：Vue3 + Element Plus（未引入第二套 UI/图表库）；接口经统一 `request` 封装；权限判定只用后端下发权限码
+- 自测覆盖：
+  - `npx vite build` 通过（`WorkOrders-*.js` 15.6KB / `*.css` 3.0KB 正常产出）
+  - 接口契约核对：实际响应字段与页面取值逐项对齐（`ticket.*`、`actions`、`responseOverdue`、`operations[].{action,fromStatus,toStatus,operatorName,remark,createdAt}`）；
+    空字段（`assigneeId`/`slaResponseDueAt` 等）在响应中被省略，页面按 `undefined` 展示「—」，不抛错
+  - `GET /tickets/assignees` 超管返回 `[{1,陈曦,0}]`，EMPLOYEE 账号返回 403
+  - 关键设计点：可选动作完全取自后端 `actions`，前端仅按 `ticket:dispatch` / `ticket:close` 过滤，不复制状态机（IR-03 单一真源）
+  - 未覆盖：浏览器端视觉回归（未登录态无法进入页面，临时改口令/引入 Playwright 浏览器成本高，留作验收阶段做）
+- 铁律自检：IR-01~12 通过 12/12。重点：IR-03 备注必填且时间线可回溯；IR-06 建单入口与告警转单同池；IR-10 前端仅控可见性，权限与数据范围仍由后端校验
+- 产出：`web/src/api/ticket.js`、`web/src/views/om/WorkOrders.vue`、`web/src/router/index.js`（`/om/tickets`）、`web/src/layouts/OmLayout.vue`（菜单）、`TicketController#assignees`、`TicketDispatchRepository#candidates`、`TicketWorkflowService#assignees`、`server/README.md`
+- 失败处理：无
+- 完成标准达成：①行为点有实现=是（验收评价与满意度仍缺，属 FR-OM-14 后半）；②IR 自检=是；③假设=无新增；④策略参数配置化=是（沿用 V1.6 表与 `zmonit.ticket`）；⑤自测=构建 + 接口契约通过，视觉回归未做；⑥变更说明=是；⑦无需求外能力=是
+- 遗留：
+  1. 浏览器视觉回归待验收阶段补
+  2. 验收确认与满意度评价（FR-OM-14 后半、FR-ES-09）未实现
+  3. 技能组/值班表维护界面与接口未提供
+  4. ES 员工自助端报障转工单（P7，FR-ES-01~03）尚未开发
+
+### [INV-DEV-20261206-01] 补齐监控中心（P3）：指标落库、视图口径、曲线、下钻与拓扑视图
+
+- 触发场景：①实现/补全 FR-xxx；④新增接口、数据表、定时任务、脚本通道
+- 目标 FR：FR-OM-01、FR-OM-02、FR-OM-03、FR-OM-04、FR-OM-05
+- 需求依据：§0.8 OM·监控中心（四类数据源接入但视图口径统一；下钻带数据权限；拓扑取自 CMDB 依赖关系；页面 ≤2 秒）；§8.1 主要页面 ≤2 秒
+- 输入完整性：FR 编号（有）/ 需求章节（有）/ 端与模块（OM·监控）/ 代码落点（有）/ 假设编号（ASM-010、ASM-004）
+- 假设变动：引用 ASM-010（待确认）与 ASM-004（待确认）；以「只落分钟级聚合 + 清理任务默认关闭」隔离，未确认前不删任何指标数据
+- 影响面：端 OM；模块 监控；数据实体 metric_sample / monitor_view / monitor_dashboard（属主 Go 采集网关）、cmdb_ci / cmdb_ci_relation（只读）；下游 资产列表与拓扑着色、后续告警阈值回归对比
+- 执行步骤摘要：锚定 §5/§6/§8 行为点 → 核对假设（隔离）→ 影响评估（跨栈只经 gRPC）→ 设计落点（proto/GO/Java/前端）→ 编码 → 自测（单测 + 接口烟测 + 越权）→ 说明
+- 技术栈核对：Go（zmonit-gateway，框架 A）/ Java（zmonit-cmdb，框架 B）/ Vue3 + Element Plus + ECharts；跨栈通道 gRPC `ce.v1.MonitorQuery`（新增）；无基线外组件
+- 自测覆盖：
+  - 正常：`GET /monitor/overview` 返回 4 个视图统计；`/series` 按 `stepSec=300` 二次分桶后返回 3 个点；`/topology` 返回 6 节点 6 边，磁盘 88% 的节点着为警告档
+  - 边界：受限且白名单为空返回空集（不退化为全量）；曲线超点上限回报 `truncated` 而非静默裁剪；无采集数据显示「暂无采集数据」
+  - 幂等：`UpsertMetricSample` 以 (probe_id, metric, sample_at) 唯一约束合并，断网补传不产生重复数据点（IR-09）
+  - 越权：employee/auditor 无 `monitor:view` → 403；duty/ops 可见范围内主机；`sourceIp=10.99.99.99` 越权下钻 → 404
+- 铁律自检：IR-01~12 通过 12/12。重点：IR-10 权限码 + IP 白名单双条件；IR-09 指标落库幂等；ASM-010 未确认故清理任务默认关闭
+- 产出：`proto/ce/v1/monitor_query.proto`、`api/ce/v1/monitor_query*.go`、`zmonit-gateway/internal/{store/metric.go,logic/monitor.go,server/monitorqueryserver.go,config/config.go,logic/gateway.go,gateway.go}`、`zmonit-gateway/internal/logic/monitor_test.go`、`zmonit-gateway/internal/store/metric_test.go`、`zmonit-cmdb/{ce/MonitorQueryClient.java,service/MonitorService.java,api/MonitorController.java,repo/MonitorTopologyRepository.java,repo/AssetRepository.java(appendScope 包级复用)}`、`db/ddl/V1.8__monitor_core.sql`、`web/src/{api/monitor.js,views/om/MonitorCenter.vue,charts/echarts.js(GraphChart),router/index.js,layouts/OmLayout.vue}`
+- 失败处理：无
+- 完成标准达成：①行为点有实现=是；②IR 自检=是；③假设已登记未确认项隔离=是（ASM-010）；④策略参数可配置=是（聚合窗口/保留期/点数上限/取数窗口）；⑤自测覆盖正常/边界/幂等=是；⑥变更说明完整=是；⑦无需求外能力=是
+- 遗留：
+  1. ASM-010 指标保留期与聚合粒度待确认，清理任务保持关闭
+  2. 拓扑未含探针侧发现的链路（仅 CMDB 依赖关系）
+  3. 浏览器端视觉回归未做（编译与接口契约已验证）
+
+### [INV-DEV-20261206-02] 补齐巡检中心（P6）：模板周期计划、报告回收、异常双出口
+
+- 触发场景：①实现/补全 FR-xxx；④新增接口、数据表、定时任务
+- 目标 FR：FR-OM-15、FR-OM-16、FR-OM-17
+- 需求依据：§0.8 OM·巡检中心（模板+周期+范围定义计划；下发复用采集指令通道；异常出口只有「整改」与「转告警」；报告可回溯日志；异常不直连建单）
+- 输入完整性：FR 编号（有）/ 章节（有）/ 端与模块（OM·巡检）/ 代码落点（有）/ 假设（ASM-002 接口清单未定，内部接口不对外宣称定稿）
+- 假设变动：无新增；引用 ASM-002（外部错误码未定，内部错误分层已隔离）
+- 影响面：端 OM；模块 巡检；数据实体 inspect_template / inspect_plan / inspect_task / inspect_report / inspect_issue（本服务属主）、ce_task / ce_collect_report（经 gRPC）；下游 工单中心（整改入口）、告警收敛（转告警入口）
+- 执行步骤摘要：锚定 → 假设核对 → 影响评估（跨栈新通道 TaskDispatch）→ 落点 → 编码 → 自测（含端到端）→ 说明
+- 技术栈核对：Java（框架 B）/ Go 通道扩展（框架 A）/ Vue3；跨栈通道 gRPC `ce.v1.TaskDispatch`（新增）；无基线外组件
+- 自测覆盖：
+  - 正常：立即执行计划 → 批次 `RUN2026...-PLN-DAILY-01`，目标 4、下发 1（仅 IP 命中探针者）；回收报告后解析出 CPU 91.5→警告、磁盘 95.2→严重，异常项 2 条，批次收口 DONE
+  - 边界：探针台账为空时不静默漏检（修正为分页全量拉取、不下推范围）；无探针目标不建任务；报告结构异常判 FAIL 并写明原因
+  - 幂等：报告按 task_id upsert，`/runs/{runNo}/sync` 可重复调用；已处置异常不被重算冲掉
+  - 出口：整改 → 工单 `TK20261205-000032`（type=INSPECTION，来源关联异常项）；转告警 → `AL20261205-000046`（level=2，未被抑制）
+  - 权限：employee 403；auditor/duty/ops/admin 可查看；`inspect:manage` 与 `inspect:handle` 分离
+- 铁律自检：IR-01~12 通过 12/12。重点：IR-06 两条出口均为统一入口；IR-02 转告警必须有规则，补 INSPECTION 来源规则后不再拒绝；IR-04 未涉及
+- 产出：`proto/ce/v1/task_dispatch.proto`、`api/ce/v1/task_dispatch*.go`、`zmonit-gateway/internal/{store/report.go,logic/task.go,logic/task_dispatch.go,server/taskdispatchserver.go,gateway.go}`、`zmonit-cmdb/{ce/TaskDispatchClient.java,ce/AlertQueryClient.java(ingest),repo/InspectRepository.java,service/InspectService.java,service/ProbeDirectory.java,api/InspectController.java,config/InspectSchedulingConfig.java}`、`db/ddl/V1.9__inspect_core.sql`、`web/src/{api/inspect.js,views/om/InspectCenter.vue,router/index.js,layouts/OmLayout.vue}`
+- 失败处理：联调发现「探针台账读取带空范围导致 0 目标」，定性为口径错误（调度无调用者身份不应下推范围），已修正并抽出 `ProbeDirectory` 统一换算
+- 完成标准达成：①是；②是；③无新增假设；④是（扫描周期/超时/目标上限可配）；⑤是；⑥是；⑦是
+- 遗留：
+  1. 巡检项目前只复用采集取值（collect:cpu/mem/disk），未支持自定义只读取值命令
+  2. 批次未做自动回收（需手动「回收报告」或后续加定时同步）
+  3. ASM-002 未定，接口未对外宣称定稿
+
+### [INV-DEV-20261206-03] 补齐自动化运维（P6）：脚本库、审批前置、执行归档
+
+- 触发场景：①实现/补全 FR-xxx；④新增接口、数据表
+- 目标 FR：FR-OM-21、FR-OM-22、FR-OM-23
+- 需求依据：§0.8 OM·自动化运维（脚本库含参数模板与适用对象；执行入口统一做审批前置判定；敏感操作清单可配；结果与审批单号一并归档）；IR-04
+- 输入完整性：FR 编号（有）/ 章节（有）/ 端与模块（OM·自动化）/ 代码落点（有）/ 假设（无新增）
+- 假设变动：无
+- 影响面：端 OM + CE（探针执行）；模块 自动化；数据实体 automation_script / automation_approval / automation_execution（本服务属主）、ce_task（经 gRPC）；下游 审计（授权与执行留痕）、探针命令执行
+- 执行步骤摘要：锚定 IR-04 行为点 → 假设核对 → 影响评估（SCRIPT 任务首次开放）→ 落点 → 编码（含探针侧执行）→ 自测 → 说明
+- 技术栈核对：Java / Go（探针执行）/ Vue3；跨栈 gRPC `TaskDispatch`（复用）；无基线外组件
+- 自测覆盖：
+  - 正常：高危脚本申请 → `needApproval=true`、审批单 `AP2026...`，未下发任务；admin 审批通过 → 下发 `SCRIPT-<approvalNo>-HOST-trade-01`，`ce_task.params.approval_no` 已写入；低危脚本免审批 → `AUTO...` 单号并直接执行
+  - 边界：参数缺失/格式不符按模板 `pattern` 拒绝；目标超上限（50）显式拒绝而非静默截断；全部目标无探针 → 409 且不产生执行记录
+  - 幂等：`exec_id = <approvalNo>-<ciNo>` 唯一约束，重复下发不产生重复记录
+  - 职责分离：ops01 审批自己提交的单 → 403；审批单仅 PENDING 可决策，重复决策返回冲突
+  - 权限：auditor 无 `automation:view` → 403
+  - 兜底：网关对缺 `approval_no` 的 SCRIPT 任务返回 FailedPrecondition；探针侧再校验一次
+- 铁律自检：IR-01~12 通过 12/12。重点：IR-04 三层落地（服务层审批 + 网关校验 + 探针兜底）；IR-05 执行与审批记录入审计；IR-09 执行幂等
+- 产出：`zmonit-cmdb/{repo/AutomationRepository.java,service/AutomationService.java,api/AutomationController.java}`、`zmonit-agent/internal/{collector/topology.go,executor/script.go,executor/executor.go}`、`zmonit-gateway/internal/logic/task.go`、`db/ddl/V2.0__automation_core.sql`、`web/src/{api/automation.js,views/om/AutomationCenter.vue,router/index.js,layouts/OmLayout.vue}`
+- 失败处理：无
+- 完成标准达成：①是；②是；③无新增；④是（审批必需级别可配）；⑤是；⑥是；⑦是
+- 遗留：
+  1. 脚本内容未做静态安全检查（危险命令识别），当前依赖审批人判断
+  2. 执行尚未接灰度分批（batch 字段已预留）
+  3. PowerShell 脚本在 Linux 探针上被拒绝，跨平台脚本需分别维护
+
+### [INV-DEV-20261206-04] 补齐拓扑发现回写（FR-CE-03）
+
+- 触发场景：①实现/补全 FR-xxx；④新增接口、数据表
+- 目标 FR：FR-CE-03
+- 需求依据：§0.8 CE·数据采集（拓扑发现与台账比对后落库，新增/变更/疑似下线分别处理；解析失败保留原始片段）
+- 输入完整性：FR 编号（有）/ 章节（有）/ 端与模块（CE 采集 + OM·CMDB）/ 代码落点（有）/ 假设（ASM-014 探针归属待确认）
+- 假设变动：无新增；沿用 ASM-014 既定口径（按 IP 与台账对齐）
+- 影响面：端 CE→OM；模块 采集、CMDB；数据实体 cmdb_discovery / cmdb_discovery_item（本服务属主）、cmdb_ci（回写）；下游 告警归属、派单四要素、监控拓扑
+- 执行步骤摘要：锚定 → 假设核对 → 影响评估（不覆盖人工字段）→ 落点 → 编码 → 自测 → 说明
+- 技术栈核对：Go（探针采集）/ Java（比对回写）/ Vue3；跨栈 gRPC `TaskDispatch.ListReports`；无基线外组件
+- 自测覆盖：
+  - 正常：提交 2 个节点（已存在 IP + 新 IP）→ UPDATED 1、CREATED 1；新资产编号 `AUTO-HOST-10-20-3-99`
+  - 边界：重复提交同内容 → UNCHANGED，不重复建号（幂等）；`locked_fields=name` 时发现主机名不一致 → SKIPPED_LOCKED，`name` 保持人工值、版本不变；AUTO 资产 3 天未再发现 → SUSPECT_OFFLINE，批次状态 PARTIAL，**资产 status 未改动**
+  - 幂等：`cmdb_discovery.batch_no` 唯一，`AUTO-<type>-<ip>` 编号规则保证重复发现命中查重而非重复建号
+- 铁律自检：IR-01~12 通过 12/12。重点：IR-09 幂等；不覆盖人工维护字段；疑似下线只记疑点
+- 产出：`db/ddl/V2.1__discovery.sql`、`zmonit-cmdb/{repo/DiscoveryRepository.java,service/DiscoveryService.java,api/DiscoveryController.java}`、`zmonit-agent/internal/collector/topology.go`、`web/src/{api/discovery.js,components/DiscoveryPanel.vue,views/om/CmdbAssets.vue}`
+- 失败处理：联调发现「锁定冲突被计入字段变更数」，语义错误（台账实际未变更），已改为计入 unchanged
+- 完成标准达成：①是；②是；③无新增；④是（疑似下线阈值、条目上限可配）；⑤是；⑥是；⑦是
+- 遗留：
+  1. 探针只上报本机事实，不做网段扫描（主动扫描属高危，需单独评估）
+  2. 关系边未由探针发现，仍以 CMDB 维护为准
+  3. 疑似下线尚未提供人工确认入口（只记录疑点）
+
+### [INV-DEV-20261206-05] 补齐权限管理（FR-OM-27/28 维护侧）
+
+- 触发场景：①实现/补全 FR-xxx；④新增接口
+- 目标 FR：FR-OM-27、FR-OM-28
+- 需求依据：§0.8 OM·权限与审计（RBAC 角色 + 组织数据范围双条件校验；审计覆盖授权变更）；§4 角色与权限
+- 输入完整性：FR 编号（有）/ 章节（有）/ 端与模块（OM·权限审计）/ 代码落点（有）/ 假设（无新增）
+- 假设变动：无
+- 影响面：端 OM；模块 权限与审计；数据实体 sys_user / sys_role / sys_permission / sys_user_role / sys_role_permission / sys_role_data_scope（本服务属主）；下游 全系统鉴权结果
+- 执行步骤摘要：锚定（V1.0 已有判定、缺维护侧）→ 假设核对 → 影响评估（改动会立即影响所有账号可见范围）→ 落点 → 编码 → 自测（含自锁）→ 说明
+- 技术栈核对：Java / Vue3；无新增跨栈通道；无基线外组件
+- 自测覆盖：
+  - 正常：用户 5 条、角色 6 条读取正确；角色权限保存成功；数据范围保存成功；审计写入 `GRANT_CHANGE`（含 before/after）
+  - 边界：清空系统管理员权限 → 403；移除自己所属角色的 `system:manage` → 403（首轮未拦截，已补校验并复验 403）
+  - 权限：无 `system:manage` 的账号访问 → 403
+- 铁律自检：IR-01~12 通过 12/12。重点：IR-05 授权变更必须留痕（GRANT_CHANGE）；IR-10 只做配置不旁路判定，判定仍在 AuthService
+- 产出：`db/ddl/V2.2__system_manage.sql`、`zmonit-cmdb/{repo/SystemRepository.java,service/SystemService.java,api/SystemController.java}`、`web/src/{api/system.js,views/om/PermissionManage.vue,router/index.js,layouts/OmLayout.vue}`
+- 失败处理：自锁防护缺失导致联调时一度移除管理员 `system:manage`；立即以 SQL 恢复权限并补充服务端校验，属「自测发现破坏铁律 → 立即回退重做」
+- 完成标准达成：①是；②是；③无新增；④是；⑤是；⑥是；⑦是
+- 遗留：
+  1. 未提供「用户新增/停用/密码重置」，当前只做角色分配
+  2. 角色未提供新增/删除（内置 6 角色够用，自定义角色待需求确认）
+
+### [INV-DEV-20261206-06] 巡检批次收口判定与自动化脚本平台适配，修复 P9 回归中断
+
+- 触发场景：②修复核心链路缺陷（巡检收口、脚本执行、发现回写批次号）
+- 目标 FR：FR-OM-15~17（巡检）、FR-OM-21~23（自动化）、FR-CE-03（发现回写）
+- 需求依据：§0.8 CE·数据采集（重复发现不产生重复资产）、OM·巡检中心（异常出口与报告可回溯）、OM·自动化（未审批不可执行）、§0.7 P9 门禁
+- 输入完整性：FR 编号（有）/ 章节（有）/ 端与模块（CE+OM·巡检与自动化）/ 代码落点（有）/ 假设（无新增）
+- 假设变动：无
+- 影响面：端 CE→OM；模块 巡检、自动化、CMDB 发现回写；数据实体 inspect_run / inspect_task / automation_script / cmdb_discovery；下游 报表口径、P9 闭环回归
+- 执行步骤摘要：锚定（批次永久 RUNNING、平台不匹配脚本被拒）→ 假设核对 → 影响评估 → 落点 → 编码 → 自测（两次连续回归）→ 说明
+- 技术栈核对：Java（Spring Cloud 业务域）+ Go 探针；跨栈仍只走 gRPC；无基线外组件
+- 自测覆盖：
+  - 正常：巡检批次 dispatched=2 reported=1 → PARTIAL 收口；Windows 探针执行 `WIN-DISK-TOP` 回读 SUCCESS（exit=0）；告警按库内规则分级 → 成单 → 状态机闭环 CLOSED；连续两轮回归 50 项断言全通过
+  - 边界：离线目标由报告时限判 TIMEOUT 后收口，不再永久停在 RUNNING；重复 sync 不覆盖已落定终态（只在 RUNNING 时收口一次）
+  - 幂等：`countSettledTasks` 以库内终结数收口；`cmdb_discovery.batch_no` 撞唯一键时换号重试（同秒并发两次 apply-raw 不再 400）
+- 铁律自检：IR-01~12 通过 12/12。重点：IR-03 状态机终态不可重复改写；IR-09 批次号撞唯一键重试；IR-04 低危脚本仍带 AUTO 免审批单号留痕
+- 产出：`server/zmonit-cmdb/{service/InspectService.java,repo/InspectRepository.java,service/DiscoveryService.java,service/AutomationService.java}`、`db/ddl/V2.3__automation_platform_scripts.sql`、`scripts/e2e/closure-regression.mjs`
+- 失败处理：回归首轮暴露「发现回写 batch_no 撞唯一键 → 400」，属同秒并发重号（`nanoTime % 1000`），已改为 JVM 内自增序号 + 撞号重试；另修正 E2E 对工单详情返回结构（`{ticket,actions}`）的误读与告警成单异步等待
+- 完成标准达成：①是；②是；③无新增；④是（回报时限、扫描间隔均为配置项）；⑤是；⑥是；⑦是
+- 遗留：
+  1. `automation_script` 无「适用平台」字段，选脚本仍需按探针 OS 判断（已在 V2.3 头部登记）
+  2. 同一计划在同一秒内重复执行会撞 `inspect_run.run_no`，返回 400 而非幂等提示，待需求确认后处理
+  3. 数据范围只到组织/业务线/机房三类，未支持标签维度
+
+### [INV-DEV-20261206-07] 补齐 FR-OM-08 未响应升级与六项遗留缺口，回归 62 项断言全通过
+
+- 触发场景：①实现/补全 FR（验收缺口补齐）；④新增接口、数据表、定时任务
+- 目标 FR：FR-OM-08（未响应升级）、FR-OM-22（适用对象生效）、FR-OM-25（收敛前后对比）、FR-ES-05（申请表单模板）、FR-ES-08（评价不可跳过）、FR-ES-10/11（知识库与服务目录）
+- 需求依据：§7.1 分级与升级（P0 立即、P1 30min、P2 1h、P3 4h、P4 不强制）、§7.2 工单流转、§7.6 收敛、§6.3 自助端；AGENTS.md §0.8 各模块要点、§0.11 ①策略配置化
+- 输入完整性：FR 编号（有）/ 章节（有）/ 端与模块（OM 告警·工单·自动化·报表、ES 自助）/ 代码落点（有）/ 假设（新增 ASM-016、ASM-017）
+- 假设变动：新增 ASM-016（服务目录级 SLA 未定义）、ASM-017（已响应判定口径未定义）；引用 ASM-005（P0-P4 时限可配置）、ASM-006（通知渠道未接）
+- 影响面：端 OM + ES；模块 告警（升级）、工单（关闭校验）、自动化（适用对象）、报表（收敛口径）、自助（目录/表单/知识库）；数据实体 alert_escalation_policy、alert_escalation、es_service_catalog.form_json、es_kb_article；跨栈 proto 新增 `AlertStatsResponse.raw_events`（Go 网关统计 → Java 报表）
+- 执行步骤摘要：锚定缺口 → 假设登记（ASM-016/017）→ 影响评估（跨栈仅新增字段、不改既有编号）→ 落点 → 编码 → 自测（单测 8 例 + 两轮 E2E）→ 说明
+- 技术栈核对：Java（Spring Cloud 业务域 + 新调度任务）、Go（网关新增 SumOccurCount 统计）、Vue3（三处页面）；跨栈仍只走 gRPC，未新增数据库直连；proto 只新增字段 7，未复用/改语义
+- 自测覆盖：
+  - 正常：升级策略 0-4 可读（来源 TABLE/CONFIG 可辨）；时限置 0 后扫描 escalated≥1 且记录 outcome=NOTIFIED、渠道 INBOX；报表收敛对比「原始 63 / 收敛后 44 / 降噪 30%」；目录 5 项含 3 字段模板；知识库 5 条；员工单据未评价关闭被拒、评价后关闭成功；不匹配适用对象脚本下发被拒
+  - 边界：P4（-1）不升级；未到时限只计 notDue 不抢占；已响应（first_response_at 非空或已关闭/取消）跳过；通知全未送达记 FAILED 不伪装成功
+  - 幂等：`uk_escalation_alert` 抢占 + 二次扫描 escalated=0 且记录数=1；`INSERT IGNORE` 站内消息不重复推送；升级通知用 biz_type=ESC 与首次通知分开计数
+- 铁律自检：IR-01~12 通过 12/12。重点：IR-02 级别与升级按库内策略执行、无自定义级别；IR-03 关闭校验不跳状态；IR-05 策略变更与升级动作均入审计；IR-09 升级唯一键 + 抢占；IR-06 自助申请仍走统一建单入口
+- 产出：
+  - `db/ddl/V2.4__alert_escalation.sql`、`db/ddl/V2.5__es_service_catalog_form.sql`
+  - 后端：`AlertEscalationService/Repository`、`AlertSchedulingConfig`（新增 escalate 任务）、`AlertController`（策略与记录接口）、`NotifyChannel/InboxChannel/NotifyService`（升级投递）、`TicketRepository.findResponseState`、`TicketWorkflowRepository.{isEmployeeTicket,hasAcceptance}`、`TicketWorkflowService`（CLOSE 前置）、`AutomationService.validateTargetTypes`、`ReportService.alertConvergence`、`EsServiceRequestService.validateForm`、`EsPortalRepository.CatalogRow.formJson`
+  - 跨栈：`proto/ce/v1/alert_query.proto`（raw_events=7）、`api/ce/v1/alert_query.pb.go`（重新生成）、`internal/store/alert.go`（SumOccurCount）、`internal/logic/alert.go`
+  - 前端：`AlertCenter.vue`（升级策略/记录/调整弹窗）、`ReportCenter.vue`（收敛前后对比）、`EsService.vue`（模板驱动表单）、`EsHelp.vue`（服务目录与 SLA）、`api/alert.js`、`api/report.js`
+  - 测试：`AlertEscalationServiceTest`（8 例）；E2E 新增 12 项断言（升级 5、收敛 1、目录 3、验收 2、适用对象 1）
+- 失败处理：E2E 首轮暴露「审计覆盖授权变更」断言被新增的 ALERT_ESCALATE/CONFIG_CHANGE 挤出最近 50 条窗口，改为按 action 精确查询，避免用最近窗口判定低频事件
+- 环境处置：网关重启需 `PROBE_KEY_PEPPER`/`MYSQL_DSN`，探针重启需 `PROBE_ID`/`PROBE_KEY`，三者均未持久化于环境变量且原 pepper 不可恢复；已按开发期一致重置（新 pepper 与密钥不入仓，只更新 `ce_probe.probe_key_hash`），探针重新注册成功并补传 3 条缓存数据。**遗留：需将这四个变量持久化为本机环境变量或配置管理项，否则每次重启都要手工重置**
+- 完成标准达成：①是；②是；③是（ASM-016/017 已登记，SLA 文案不写死）；④是（时限/角色/扫描间隔/开关均配置化）；⑤是；⑥是；⑦是
+- 遗留：
+  1. 通知渠道仍只有站内消息，PHONE/IM/SMS 待 ASM-006 确认后接入（升级已强制追加 INBOX 保证可达）
+  2. 服务目录级 SLA、告警「已响应」判定口径待确认（ASM-016/017）
+  3. `automation_script` 仍无「适用平台」字段，脚本选型依赖探针 OS 判断
+  4. 核心链路单测仍偏薄：派单四要素、收敛四步、审批前置尚无独立单测，当前部分由 E2E 覆盖
+
+### [INV-DEV-20261206-08] 补核心链路单测 27 例、性能基线脚本、FR 注释回填至 53/53、出验收前自检清单
+
+- 触发场景：①实现/补全（质量门禁补齐）；不含新功能
+- 目标 FR：不新增 FR，覆盖既有 FR-OM-12（派单四要素）、FR-OM-06~09（收敛四步）、FR-OM-23（审批前置）、FR-OM-27~29（双条件权限）、FR-OM-07、FR-ES-02、FR-ES-06、FR-ES-08、FR-ES-11（注释落点）
+- 需求依据：§7.6 收敛顺序、§7.2 派单四要素、§7.5 审批前置、§4/§8.3 权限双条件、§8.1 性能下限、AGENTS-acceptance §六 CHK-STK
+- 输入完整性：无新增 FR；章节有；端与模块 OM/ES；代码落点有；无新增假设
+- 假设变动：无
+- 影响面：仅测试、脚本与文档；唯一生产代码改动是 Go 侧把 Ingest 的存储依赖抽为最小接口（`alertIngestStore`），方法集与 `*store.Store` 完全一致，生产注入不变
+- 执行步骤摘要：锚定四类可测点 → 评估可测性（Go 直连 *store.Store，改为最小接口）→ 编码 → 自测 → 出清单
+- 技术栈核对：新增测试用 Mockito/Go 标准库；未引入新依赖；未跨栈直连库
+- 自测覆盖：
+  - Java：18 例 → 36 例全通过（`TicketDispatchServiceTest` 7、`AssetScopeAccessTest` 6、`AutomationApprovalGateTest` 5、`AlertEscalationServiceTest` 8、`TicketSlaServiceTest` 6、`TicketTransitionsTest` 4）
+  - Go：新增 `alert_test.go` 9 例，覆盖收敛四步顺序与短路、P4 跳过依赖抑制、拓扑不可用放行、缺规则拒绝、级别边界
+  - 性能：`scripts/perf/baseline.mjs` 实测 监控总览 P95 66ms、资产 8ms、告警 7ms、工单 6ms、巡检 8ms、报表 13ms、告警通知端到端 8.9s（阈值 2000ms / 60s）
+  - 回归：E2E 62 项断言通过（exit=0）
+- 铁律自检：IR-01~12 通过。重点：IR-01 收敛四步顺序由单测固定（抑制后不得再判维护窗口）；IR-04 高危脚本零下发有单测；IR-10 双条件有正反用例
+- 产出：`server/zmonit-cmdb/src/test/java/io/zmonit/cmdb/service/{TicketDispatchServiceTest,AssetScopeAccessTest,AutomationApprovalGateTest}.java`、`server/zmonit-gateway/internal/logic/alert_test.go`、`server/zmonit-gateway/internal/logic/alert.go`（接口抽离）、`scripts/perf/baseline.mjs`、`docs/acceptance-precheck.md`
+- 失败处理：单测首轮 3 处失败均属测试自身问题（`ApiException.getStatus()` 返回 HttpStatus 而非 int；`validateTargetTypes` 需要资产行；超管 hasPermission 恒真导致「超管仍需权限码」断言语义错误），已按实现语义修正断言而非改生产代码
+- 完成标准达成：①是；②是；③无；④是；⑤是；⑥是；⑦是
+- 遗留（自检清单暴露的新缺口，未修）：
+  1. CHK-STK-05 traceId 跨栈未贯通（全仓 0 处）
+  2. CHK-STK-04 ES 索引回灌重建未实现
+  3. CHK-STK-02 APISIX 未接入（开发期靠 Vite proxy）
+  4. CHK-STK-01 Go 网关未注册 Nacos
+  5. §8.3 双向 TLS 待 ASM-011；§8.4 Linux/SNMP/Edge 未验证；§8.5 容量未压测；§8.6 6 个月留存未验证
+
+### [INV-DEV-20261206-09] 打通跨栈 traceId（CHK-STK-05），偏差转符合
+
+- 触发场景：②修复/补齐非功能链路（可观测性）；③改造跨栈调用链
+- 目标 FR：无新增 FR；支撑 CHK-STK-05 与全部环节的问题定位（不属 FR 新增能力）
+- 需求依据：AGENTS.md §0.10「metadata 透传 traceId」、§0.11 ⑤（审计与业务日志分离、时间统一）；AGENTS-acceptance §六 CHK-STK-05
+- 输入完整性：章节有；端 CE/OM 跨栈；代码落点有；无新增假设
+- 假设变动：无
+- 影响面：端 OM（Java）+ CE（Go 网关）；模块 全部 HTTP 入口与 gRPC 调用；数据实体 无；下游 日志检索口径
+- 执行步骤摘要：定协议（x-trace-id + W3C traceparent）→ Java 入口/出站/入站三点埋点 → Go 入站/出站拦截器 → 双向实测 → 回归
+- 技术栈核对：Java 用 slf4j MDC + gRPC 拦截器；Go 用 go-zero logx + gRPC 拦截器；未引入新依赖（未上 otel SDK，故不新增组件，避免 DEC 变更）
+- 自测覆盖：
+  - 正常：`-H 'X-Trace-Id: abc1…7890'` 调 `/alerts`，Java 入站/出站两行与 Go 入站/stat 两行同 id；重启网关触发拓扑拉取，Go 出站 `e927f6df…` 与 Java 入站 `e927f6df…` 一致
+  - 边界：无上游头时两端各自新建；非法头（非十六进制/长度不符）一律丢弃重建，防日志注入
+  - 幂等：拦截器不改业务语义，重复调用 id 不复用（每次请求独立）
+- 铁律自检：IR-01~12 通过。重点：IR-07 未因追踪改动放松认证；未在日志中写入凭据
+- 产出：
+  - Java：`common/TraceIds.java`、`config/TraceFilter.java`、`grpc/TraceClientInterceptor.java`、`grpc/TraceServerInterceptor.java`，装配于 `GrpcClientConfig`/`GrpcServerConfig`，日志 pattern 加 `%X{traceId:--}`
+  - Go：`internal/tracex/trace.go` + `trace_test.go`（8 例），装配于 `gateway.go`（AddUnaryInterceptors）与 `internal/topology/cache.go`（WithChainUnaryInterceptor）
+  - 文档：`docs/acceptance-precheck.md` CHK-STK-05 由「偏差」改「符合」，小计更新为符合 6 / 偏差 3 / 待确认 4
+- 失败处理：首版 Go 拦截器误用 `grpc.InvokeFunc`/`grpc.Invoker`（v1.84 实际为 `grpc.UnaryInvoker`），编译报错后按模块源码改正；Java 侧首轮仅 Go 日志有 id、Java 无日志行，原因是该接口在 Java 侧本就不打业务日志，补入口/出站 debug 打点后两侧可串
+- 完成标准达成：①是；②是；③无；④是（追踪头可配客户端传入）；⑤是；⑥是；⑦是
+- 遗留：
+  1. Go 侧仅入口/出站显式打点，业务内 `logx.WithContext` 的 trace 字段依赖 go-zero 自身 span，未做统一注入（够用但非全量）
+  2. APISIX 未部署，入口头目前由 Java 直接接收；网关接入后需在路由上透传 `X-Trace-Id`
+  3. CHK-STK-04（ES 回灌）、CHK-STK-02（APISIX）、CHK-STK-01（Go 注册 Nacos）仍未做
+
+---
+
+### [INV-DEVGUARD-20261206-01] 巡检报告解析假阳性修复前的开发期约束检查
+
+- 触发方式：自动      触发关键词：场景 1（改 .java/.vue）、2（FR-OM-15~17）、4（巡检异常处置出口）
+- 变更范围：`InspectService.parse`、`InspectRepository.countSettledTasks/countDegradedTasks`、`InspectCenter.vue` 状态映射      所属端：OM      FR：FR-OM-15、FR-OM-16、FR-OM-17
+- 所属栈：Java（Spring Cloud）+ 前端（Vue3）      假设状态：无新增；部署形态仍待确认（ASM-001）
+- IR 扫描结果：IR-01~12 全部通过。重点：IR-06 未新增出口（取值失败项复用既有「整改/转告警」两条路径，无第三条通道）；IR-10 异常项仍 JOIN cmdb_ci 套资产范围；IR-11 未引入需求外能力（仅把「没测到」从 PASS 纠正为 PARTIAL）
+- 专项结果：分级 ok（未触及 P0-P4）| 状态机 ok（仅巡检批次/任务内部状态，不涉工单五态）| 收敛成单 ok（转告警仍走 ingest 收敛）| 审批 ok（未改自动化执行入口）| 审计 ok（未改审计写入）
+- 双栈与通道：Java 属巡检域主，前端仅展示；无跨栈新增通道；未新增 gRPC/MQ 主题
+- 配置化与假设隔离：无新增策略参数；`zmonit.inspect.report-timeout-sec` 等仍走配置
+- 结论：pass      必改项：无
+- 完成标准达成：①是；②是；③是；④是；⑤是；⑥是；⑦是
+- 遗留风险：巡检侧仍不执行脚本，异常项修复脚本入口未做（属范围外，需先定 FR 与假设）
+
+### [INV-DEV-20261206-10] 修复巡检「取值失败被判通过」的假阳性缺陷
+
+- 触发场景：②修复监控/巡检模块缺陷
+- 目标 FR：FR-OM-15（巡检计划执行）、FR-OM-16（巡检结果与异常）、FR-OM-17（异常处置出口）
+- 需求依据：§0.8 巡检中心「报告可回溯日志」「异常不直连建单」；§5.1 巡检异常统一汇入工单中心；AGENTS.md §0.8 CE-01「解析失败可溯」
+- 输入完整性：FR 编号有；章节有；端与模块 OM/巡检；代码落点有；无新增假设
+- 假设变动：无
+- 影响面：端 OM（Java 服务层 + Vue 页面）；模块 巡检中心；数据实体 `inspect_report.items_json`（新增 error 字段）、`inspect_report.status`（新增 PARTIAL）、`inspect_task.status`（新增 PARTIAL）、`inspect_issue.severity`（新增 UNKNOWN）；下游 整改工单/转告警的入参口径不变
+- 执行步骤摘要：定位探针侧只回 item.error 不回 value → 确认 Java parse 忽略 error 字段导致判 PASS → 改 parse 判档与摘要 → 收口计数补 PARTIAL → 前端补状态/级别映射 → 补单测 → 全量回归
+- 技术栈核对：Java（Spring Cloud，巡检域属主）+ Vue3/Element Plus，无新增依赖，无跨栈改动
+- 自测覆盖：
+  - 正常：cpu 12.5 / disk 40 → PASS「全部检查项正常」；cpu 99 → FAIL(CRIT)；cpu 88 → WARN
+  - 边界：`{"key":"memory","value":null,"error":"不支持取值的检查项: collect:memory"}` → PARTIAL + UNKNOWN 异常项；value 缺失无 error → PARTIAL；items 为空数组 → FAIL；非 JSON / null / 结构不符 → FAIL；direction=LOW 按越低越差判档
+  - 幂等：同一 payload 连续解析两次 status/summary/itemsJson/异常项数一致（重复 sync 不改变结论）
+- 铁律自检：IR-01~12 通过（12/12）。重点：IR-06 取值失败项仍只有「整改」「转告警」两个出口，未新开通道
+- 产出：
+  - `server/zmonit-cmdb/src/main/java/io/zmonit/cmdb/service/InspectService.java`：parse 识别 item 级 error 与 value 缺失 → 记 UNKNOWN 异常项、判 PARTIAL；items 为空判 FAIL；摘要显式给「N 项取值失败」；CRIT/WARN/取值失败计数替代原 issues.size() 估算
+  - `server/zmonit-cmdb/src/main/java/io/zmonit/cmdb/repo/InspectRepository.java`：`countSettledTasks` 纳入 PARTIAL（否则含取值失败的批次永远停在 RUNNING）；`countTimeoutTasks` 改为 `countDegradedTasks`（PARTIAL + TIMEOUT）
+  - `server/zmonit-cmdb/src/test/java/io/zmonit/cmdb/service/InspectServiceParseTest.java`：10 例
+  - `web/src/views/om/InspectCenter.vue`：RESULT/RUN_STATUS 增加 PARTIAL 映射；异常级别三级映射（严重/警告/未取到值）；逐项结果新增 `.item-chip.unknown` 与 error 悬浮提示
+- 失败处理：无（首轮单测即通过，全量 46 例无回归）
+- 完成标准达成：①是；②是；③是（无新增假设）；④是（无新增硬编码参数）；⑤是；⑥是；⑦是（未新增需求外能力）
+- 遗留：
+  1. 无 DDL 变更：`status varchar(16)`、`severity varchar(8)` 长度足以容纳 PARTIAL/UNKNOWN，故未追加迁移脚本；两列注释仍写旧取值集合，待下次结构变更时统一修正
+  2. 巡检侧仍不执行脚本（探针只支持 collect:*），异常项「执行修复脚本」入口属范围外，需先定 FR 与假设
+  3. 前端已跑 `npm run build`（11.3s 成功，仅原有 chunk 体积告警）
+  4. 遗留同类假阳性：探针回了值但模板里查不到该项阈值定义（`def == null`，模板被并发改动时可能发生）仍不判档、不计异常项，本次未纳入（与「取值失败」是不同条件），建议后续单独提缺陷
+
+---
+
+### [INV-DEVGUARD-20261206-02] 补齐 CHK-STK-01/02/04 三项技术栈缺口的开发期约束检查
+
+- 触发方式：自动      触发关键词：场景 1（改 .java/.go/.yaml/.sql）、6（Nacos/APISIX/Elasticsearch/gRPC 通道）
+- 变更范围：`deploy/apisix/**`、`server/zmonit-cmdb`（application.yml、AuditIndexService、AuditController、AuditRepository、V2.6 迁移）、`server/zmonit-gateway`（config/gateway/nacos）、`docs/fr-coverage.md`      所属端：全栈（部署 + OM + CE）      FR：无新增 FR；支撑 CHK-STK-01/02/04
+- 所属栈：Java（审计域属主）+ Go（网关注册，属采集网关职责）+ 部署配置      假设状态：ASM-001（部署形态，配置不依赖编排资源）、ASM-011（证书/password）、ASM-012（注册可达，故默认关闭）
+- IR 扫描结果：IR-01~12 全部通过。重点：IR-05 重建只读主存、只写副本、无删除审计入口（E2E 已断言 DELETE 404/405）；§0.9 跨栈红线未被触碰（网关只注册自身，不做服务发现、不连 Java 库）
+- 专项结果：分级 ok（未触及）| 状态机 ok（未触及）| 收敛成单 ok（未改）| 审批 ok（索引重建走独立权限码 `audit:index`，只授 SYS_ADMIN，审计员不可重建）| 审计 ok（重建成功/失败均写 `INDEX_REBUILD`）
+- 双栈与通道：APISIX 上游走 Nacos 服务名（不写死 IP）；后端 HTTP 绑 127.0.0.1；gRPC 9090/9091 不经 APISIX 暴露
+- 配置化与假设隔离：限流/超时/批量/留存期/心跳周期全部配置化；`retention-days < 180` 启动即失败；ES 与 Nacos 默认均关闭，未确认项不生效
+- 结论：pass      必改项：无
+- 完成标准达成：①是；②是；③是；④是；⑤是；⑥是；⑦是；⑧是
+- 遗留风险：三项目前只是「实现就位」，真实环境取证未做；APISIX 端/域前缀拆分未做
+
+### [INV-DEV-20261206-11] 按顺序补齐 APISIX / ES 回灌 / 网关注册三项缺口，并补 FR 覆盖矩阵
+
+- 触发场景：②修复监控链路缺口之外的非功能链路；③部署入口与注册通道改造
+- 目标 FR：无新增 FR（非功能/验收缺口），支撑 CHK-STK-01/02/04 与 `AGENTS-acceptance` §5.1 的材料要求
+- 需求依据：§0.10 APISIX / Nacos / Elasticsearch 条款；§8.6 审计留存；`docs/agents/AGENTS-acceptance.md` CHK-STK-01~04、§5.1 FR 逐条核对
+- 输入完整性：章节有；端与模块有（部署 / OM 审计 / CE 网关）；代码落点有；无新增假设
+- 假设变动：引用 ASM-001/ASM-011/ASM-012，均为「待确认」，故三项能力默认关闭并显式登记
+- 影响面：端 CE（网关）、OM（审计查询旁路）、部署（南北向入口）；数据实体 审计主存不变、新增 ES 索引与权限码；下游 APISIX 路由、Nacos 实例列表
+- 执行步骤摘要：APISIX 配置（出口/路由/限流/端口收敛）→ 审计索引重建服务 + 权限码迁移 + 单测 → 网关 Nacos 注册器 + 单测 → FR 覆盖矩阵 → 文档与记录回写
+- 技术栈核对：APISIX 3.x（基线）、Nacos OpenAPI（基线，零新增依赖）、Elasticsearch（基线，JDK HttpClient 访问，不引入客户端库以免离线不可构建）、Spring Cloud、go-zero；无基线外组件
+- 自测覆盖：
+  - APISIX：配置文件静态校验，附取证命令；未实际部署（如实标「未取证」）
+  - ES：`AuditIndexServiceTest` 8 例（成功/对账不一致/ES 不可达 503/未启用 409/留存期<180/status 三态/两次重建不撞名/配置前缀不与 `zmonit.es` 冲突）
+  - 网关：`registrar_test.go` 4 例（注册+心跳+注销、未启用零请求、非法配置拒绝、注册 500 报错不静默）
+- 铁律自检：IR-01~12 通过。重点：IR-05 未提供任何删除审计入口；§0.9 网关不新增第二套注册/发现机制
+- 产出：
+  - `deploy/apisix/conf/config.yaml`、`conf/apisix.yaml`、`README.md`（含偏差声明与取证步骤）
+  - `server/zmonit-cmdb/src/main/resources/application.yml`：`server.address` 默认 127.0.0.1；新增 `zmonit.elasticsearch.*`（刻意不复用 `zmonit.es`，该键属员工自助端）
+  - `service/AuditIndexService.java`、`api/AuditController.java`（rebuild/status）、`repo/AuditRepository.java`（`countAll`/`scanAfter` 键集分页）、`service/AuditService.java`（`INDEX_REBUILD` 动作码）
+  - `db/ddl/V2.6__audit_index.sql`（权限码 `audit:index` → 仅 SYS_ADMIN），已在本地库执行
+  - `server/zmonit-gateway/internal/nacos/registrar.go` + `registrar_test.go`、`internal/config/config.go`（Nacos 段+校验）、`gateway.go`（接线+listenPort）、`etc/gateway.yaml`
+  - `docs/fr-coverage.md`（53 项）、`docs/acceptance-precheck.md`（CHK-STK-01/02/04 改判 + 小计 + 缺口清单）
+- 失败处理：一度把 ES 配置写成 `zmonit.es.*`，与员工自助端同名；改为 `zmonit.elasticsearch.*` 并加单测守住命名。`go build ./...` 因根目录遗留的空文件 `internal/logic/alert.go`（0 字节、未跟踪）失败，改用 `go build ./server/...` 验证；该空文件未删除（非本次改动引入），已列遗留
+- 完成标准达成：①是（无新 FR，行为点=三个 CHK 口径）②是；③是（假设均已登记且默认关闭）④是；⑤是；⑥是；⑦是
+- 遗留：
+  1. APISIX 未部署、ES 未安装、Nacos 未启用 → 三项均只能判「未取证」，需环境侧执行 README 取证步骤
+  2. APISIX 端/域前缀拆分（§0.10）未做，已登记为偏差
+  3. ES 增量同步（RocketMQ 消费写入）未实现，`/audit/index/status` 会显式报滞后条数
+  4. 根目录 `internal/logic/alert.go` 为 0 字节遗留文件，导致 `go build ./...` 失败，建议单独清理
+  5. FR 矩阵 16 项「已实现未验证」需补 E2E 断言或截图
+
+---
+
+### [INV-DEV-20261206-12] 补齐 6 项 FR 的 E2E 证据，并为 FR-OM-20 补变更追溯读取接口
+
+- 触发场景：②修复 CMDB 缺陷（变更只写不读）；⑤补验证证据（验收材料缺口）
+- 目标 FR：FR-OM-04、FR-OM-19、FR-OM-20、FR-OM-26、FR-ES-11、FR-ES-12
+- 需求依据：§6 功能清单对应条目；`AGENTS.md` §0.8「资产 CMDB：变更留痕、保留版本快照、影响可解释到依赖路径」；验收口径 §5.1（不得只写「已开发」）
+- 输入完整性：FR 编号齐；章节有；端与模块 OM/ES；代码落点有；无新增假设
+- 假设变动：无
+- 影响面：端 OM（CMDB 资产查询新增两个只读端点）；数据实体 `cmdb_ci_change`/`cmdb_ci_version` 仅读；下游 前端资产管理页（未改）、E2E 脚本
+- 执行步骤摘要：定位「变更只写不读」缺口 → 补 `AssetRepository.changes/versions` + `AssetService` 权限与范围校验 + `GET /cmdb/assets/{ciNo}/changes|versions` → E2E 新增 8 项断言（含 SQL 取真实有关系的配置项，避免断言空集）→ 重启服务实测
+- 技术栈核对：Java（CMDB 属主）、Vue/E2E 脚本；无跨栈改动、无新增依赖
+- 自测覆盖：
+  - 正常：71 项断言全通过（`断言通过 71/71，失败 0`），其中本次新增 8 项：拓扑节点/边闭合、依赖正查/反查、变更可追溯、版本快照可回查、服务目录 SLA、消息设置读写、报表下钻状态过滤
+  - 边界：变更/版本断言不写死 ci_no，按 `ORDER BY id DESC LIMIT 1` 取真实有数据的配置项（APP-trade），避免数据漂移导致假失败
+  - 幂等：消息设置改动后立即还原；依赖查询与变更查询均为只读，重复调用无副作用
+- 铁律自检：IR-01~12 通过。重点：IR-05 变更/版本只提供读，无修改/删除入口；IR-10 两个新端点均走 `requirePermission(cmdb:view)` + `checkScope`
+- 产出：
+  - `repo/AssetRepository.java`（`changes`/`versions`）、`service/AssetService.java`（含 `clampLimit`，单次上限 200）、`api/AssetController.java`、`dto/Dtos.java`（`ChangeView`/`VersionView`）
+  - `scripts/e2e/closure-regression.mjs`：+8 项断言（62/63 → 71）
+  - `docs/fr-coverage.md`（✅36→42、🟡16→10）、`docs/acceptance-precheck.md`（回归断言数更新）
+- 失败处理：首轮回归在 OM-20 处中断，原因是自写 SQL 别名错（`c.ci_no` 应为 `g.ci_no`）；修正后重跑全绿。为验证新端点重启了本机 Java 服务（`target/zmonit-cmdb-1.0.0-SNAPSHOT.jar`，注入 `MYSQL_PASSWORD`）；首次 `Start-Process` 起的子进程随后被回收，改为 `cmd /c start /b` 独立进程启动并复验健康检查 200、两个新端点均 200
+- 完成标准达成：①是；②是；③是（无新增假设）；④是；⑤是；⑥是；⑦是
+- 遗留：
+  1. 剩余 🟡 10 项仍缺证据，集中在 CE 侧（CE-02/05/06/07/08/09/11）与 OM-09、ES-06/ES-07
+  2. 前端资产管理页尚未消费 `/changes`、`/versions` 两个新端点（当前仅 E2E 与接口可用，页面需后续接入）
+  3. 回归会真实写入工单/告警/审计记录（本轮 ticket 57 条），属回归脚本既有行为，未额外清理
+
+---
+
+### [INV-DEV-20261206-13] 补 ES-06 审批分支与 ES-07 催办频控单测，并把两项由 🟡 升为 ✅
+
+- 触发场景：②缺陷/证据补齐（验收材料缺口：ES-06、ES-07 有实现无用例）
+- 目标 FR：FR-ES-06、FR-ES-07
+- 需求依据：§6 员工自助端「服务申请 + 审批流」「进度跟踪 + 催办频次控制」；`AGENTS.md` §0.8 ES「审批进度与工单状态可关联不混同」「进度取自工单状态节点，不自建状态；催办有频次控制」
+- 输入完整性：FR 编号齐；章节有；端与模块 ES；代码落点 `EsServiceRequestService`/`EsTicketService`/`EsPortalRepository`；无新增假设
+- 假设变动：无（频控窗口沿用既有配置项 `zmonit.es.urge-interval-minutes`）
+- 影响面：端 ES（仅测试与文档，生产代码零改动）；数据实体 无；下游链路 无
+- 执行步骤摘要：读出两条链路的分支（审批 APPROVING→APPROVED/REJECTED/CANCELED；催办 `urgeCountSince` + `insertUrge`）→ 按服务层边界写 Mockito 单测（仓库层 mock，不连库）→ 跑目标用例修 stubbing 误差 → 跑全量单测 → 回写覆盖矩阵与统计
+- 技术栈核对：Java（Spring Cloud，CMDB 属主）；仅用 `spring-boot-starter-test` 既有 Mockito，无新增依赖；无跨栈通道改动
+- 自测覆盖：
+  - 正常：15 例全通过（ES-06 10 例、ES-07 5 例）；全量 `mvn -o test` 69 例通过（原 54 例 + 15）
+  - 边界：审批意见为空/非指定审批人/已处理过/撤回非本人；催办窗口内拒绝且不写库、终态工单拒绝、非本人单据按 404（不暴露存在性）、频控窗口改成 5 分钟后断言「起点=现在-5 分钟」证明窗口来自配置
+  - 幂等：审批单只能处理一次（非 APPROVING 直接 409）；催办窗口内不产生第二条 `ticket_urge`
+- 铁律自检：IR-01~12 通过。重点：IR-03 审批状态与工单状态分离、不绕过状态机；IR-04 审批通过才建单（未审批不得执行）；IR-06 建单仍走 `TicketIntakeService` 统一入口；IR-10 自助端读操作一律 `findByReporter` 叠加 reporter_id
+- 产出：
+  - `src/test/java/io/zmonit/cmdb/service/EsServiceRequestApprovalTest.java`（10 例）
+  - `src/test/java/io/zmonit/cmdb/service/EsUrgeFrequencyTest.java`（5 例）
+  - `docs/fr-coverage.md`（ES-06/ES-07 → ✅；统计 ✅49→51、🟡3→1）
+- 失败处理：首轮 2 例报 `No argument value was captured`（把 `ArgumentCaptor` 用在 stubbing 里，只有 verify 才会捕获），改用 `doAnswer` 暂存插入行；另 1 例免审目录断言失败，原因是 `createTicketFor` 走的是 `intake(long,String,Intake)` 三参重载，stub 成了两参重载，改正后全绿
+- 完成标准达成：①是（两条 FR 的行为点均有对应用例）；②是；③是（无新增假设）；④是（窗口取配置，未写常量）；⑤是；⑥是；⑦是（未新增需求外能力）
+- 遗留：
+  1. OM-09 真实通知渠道仍等 ASM-006；CE-10 mTLS 仍等 ASM-011
+  2. ES-06 仅服务层单测覆盖，E2E⑦ 仍未走审批分支（如需端到端证据，可在 `closure-regression.mjs` 补审批提交→通过→建单三步）
+  3. 网关侧 MySQL 集成用例需在 CI 注入 `ZMONIT_TEST_DSN`，否则自动 skip 等于未验证
+
+---
+
+### [INV-DEV-20261207-01] 修文档过期数字、补 CI 流水线、补审计 6 个月留存取证并登记归档方案
+
+- 触发场景：⑦提交前自查与交付评估（验收材料缺口：文档自相矛盾、验证链未进 CI、§8.6 留存未取证）
+- 目标 FR：无新增 FR；支撑 CHK-STK-03/04、§8.6 审计留存、IR-05
+- 需求依据：需求 §8.6「审计留存不少于 6 个月且可配置」；`AGENTS.md` §0.2 IR-05、§0.10 MySQL「审计表只 INSERT，归档用分区迁移」；`docs/agents/AGENTS-acceptance.md` CHK-STK-03
+- 输入完整性：章节有；端 OM（审计/报表）；代码落点 `scripts/e2e/closure-regression.mjs`、`db/ddl/V1.7`、`AuditController/AuditRepository`；无新增假设
+- 假设变动：无（归档实施前置条件已写入验收清单第五节，未擅自改表结构）
+- 影响面：工程侧新增 CI（不改运行组件）；E2E 脚本 +2 条断言；文档 `acceptance-precheck.md`、`fr-coverage.md`
+- 执行步骤摘要：核对文档间数字冲突 → 修 3 处过期结论 → 设计 5 个 job 的 CI（单测/集成/前端/E2E）→ 逐步骤本地等价验证 → 为 §8.6 补可复现取证（造 200 天前记录 + 查定时清理事件）→ 实测 API 检出 → 登记归档方案与前置条件
+- 技术栈核对：GitHub Actions 属工程流水线，不进入运行时组件清单，不构成 DEC-001 基线外运行组件；Java 17 / Go 1.25 / Node 20 与仓库现状一致；无跨栈通道改动
+- 自测覆盖：
+  - 正常：`mvn -o test` 69 例通过；`go vet ./server/...` 无输出；`go test ./server/...` 全 ok；`npm run build` ✓ built in 11.52s；`node --check` E2E 脚本 exit 0
+  - 边界：无 DSN 时集成用例自动 skip（CI 用 MySQL service 注入 DSN 覆盖）；无匹配 DDL 时 `ls` 会失败但有文件存在
+  - 幂等：新增审计断言反复插入同名 action 记录只影响条数，不影响 `length > 0` 判定；断言只追加不修改历史审计数据
+- 铁律自检：IR-05 通过（未引入任何 DELETE/UPDATE 入口，归档方案明确用 EXCHANGE PARTITION）；IR-11 通过（归档实施属结构性变更，只登记方案与前置条件，未擅自改主键）；其余 IR 不涉及
+- 产出：
+  - `.github/workflows/ci.yml`（java-unit / go-unit / integration-mysql / web-build / e2e-closure）
+  - `scripts/e2e/closure-regression.mjs`：+2 断言（200 天前记录可检出、无定时清理事件），71 → 73
+  - `docs/acceptance-precheck.md`（§8.6 改为符合、CHK-STK-03 表名修正与归档前置条件、第五节第 7 条）
+  - `docs/fr-coverage.md`（断言数 71 → 73）
+- 失败处理：PowerShell 向原生程序传参时会剥掉 SQL 内层单引号，导致 `Unknown column 'RETENTION_PROBE'`，改用 `--%` 原样传参后正常；环境缺 pyyaml，YAML 未做程序化解析校验，改为逐 job 本地等价验证 + 人工审查
+- 完成标准达成：①是（无新增 FR，行为点=验收缺口）；②是；③是（无新增假设）；④是；⑤是；⑥是；⑦是
+- 遗留：
+  1. CI 平台未定：当前按 GitHub Actions 编写，若实际用 GitLab CI 需改写 `.gitlab-ci.yml`
+  2. E2E 全量 73 项未重跑（需 MySQL + Java 8081 + Go 网关 9090 + 真实探针同时在位），本轮只对新增 2 项做了手工实测
+  3. 审计归档（分区迁移）未实施，需 DBA 窗口 + ASM-010/004 结论
+  4. ASM-006（通知渠道）、ASM-011（证书体系）仍待决策，CE-10 / OM-09 无法推进

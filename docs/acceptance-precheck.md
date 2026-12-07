@@ -1,0 +1,72 @@
+# 验收前自检清单（对齐 CHK-STK-01~13）
+
+> 用途：正式验收前先自检，把「能当场取证的」与「还没做的」分开，避免验收现场才发现缺口。
+> 判定口径：`AGENTS-acceptance.md` §六（CHK-STK-01~13）+ §8 非功能六类 + §0.7 P9 门禁。
+> 结论取值：`符合` / `偏差` / `未取证` / `待确认`（与验收判定口径一致，不用「基本符合」这类模糊词）。
+> 生成日期：2026-12-06；最近复核 2026-12-07。凡标「未取证」的，验收时不得当作通过。
+
+## 一、技术栈基线核对（CHK-STK-01~13）
+
+| 编号 | 核对项 | 当前结论 | 证据 / 实测 | 缺口与整改动作 |
+|---|---|---|---|---|
+| CHK-STK-01 | 双栈服务全部在 Nacos 可发现 | **未取证（实现就位）** | 新增 `server/zmonit-gateway/internal/nacos`：注册 + 心跳 + 注销（走 Nacos OpenAPI，零新增依赖），单测 `registrar_test.go` 4 例覆盖注册/心跳/注销/未启用/非法配置/服务端 500；`gateway.yaml` 默认 `Nacos.Enabled=false`（ASM-012 未确认，注册 IP 在 NAT 后不可达） | 在部署环境置 `Nacos.Enabled=true`，确认 `/nacos/v1/ns/instance/list?serviceName=zmonit-gateway` 可见实例后本项才可判符合 |
+| CHK-STK-02 | APISIX 为唯一南北向入口 | **未取证（配置就位）** | 新增 `deploy/apisix/conf/{config,apisix}.yaml`：`node_listen=9080`、13 条按域路由、上游走 Nacos 服务名、按路由限流与超时、admin_key 由环境变量注入；`application.yml` 的 `server.address` 默认改为 `127.0.0.1`，HTTP 不再对外直开。**APISIX 尚未在本机部署运行** | 按 `deploy/apisix/README.md` 第四节取证：外机访问 8081 应失败、经 9080 应通、登录路由应触发 429；端/域前缀拆分未做，偏差登记在 README 第六节 |
+| CHK-STK-03 | 审计主存为 MySQL 追加表且可完整检出 | **符合** | `sys_audit_log` 只 INSERT；`GET /audit/logs` 支持 action/actor/时间过滤；无 DELETE 入口（E2E 已验证 404/405）；留存跨度已取证：200 天前记录按时间范围可检出（见第二节） | 归档（分区迁移）尚未实施——需先把主键改为 `(id, created_at)` 才能分区，且查询层要 UNION 归档表，属结构性变更，待 DBA 窗口与 ASM-010/004 结论（方案见第五节第 7 条） |
+| CHK-STK-04 | Elasticsearch 索引可删并回灌重建 | **未取证（实现就位）** | 新增 `AuditIndexService`（`POST /api/v1/audit/index/rebuild`、`GET /api/v1/audit/index/status`）：建显式 mapping 索引 → 键集分页读 `sys_audit_log` → `_bulk` 写入（`_id`=审计主键，重复回灌不产生重复文档）→ 原子切换别名 → 回读条数对账 → 按留存期清理旧索引（下限 180 天）；单测 8 例用本地 HTTP 桩覆盖成功/对账不一致/ES 不可达/未启用/留存期违规。**本机无 Elasticsearch 实例，未做真实环境验证** | 在真实 ES 上执行一次重建并记录 `mysqlRows == esCount`；增量同步（RocketMQ 消费写入）未实现，`/index/status` 会显式报出滞后条数 |
+| CHK-STK-05 | 九环节跨栈链路 traceId 贯通 | **符合** | HTTP→Java→gRPC→Go 与 Go→Java 双向均实测同一 id：`-H 'X-Trace-Id: abc1…7890'` 调 `/alerts`，Java 入站与出站两行、Go 入站与 stat 两行同为该 id；重启网关触发拓扑拉取，Go 出站 `e927f6df…` 与 Java 入站 `e927f6df…` 一致 | 待接入 APISIX 后把入口头透传补上（网关目前未部署，不构成链路断点） |
+| CHK-STK-06 | 跨栈通道仅 gRPC 与 RocketMQ | **符合** | Java↔Go 全部经 gRPC（`AlertQueryClient`/`TaskDispatchClient`/`ProbeQueryClient`）；无跨栈连库、无共享表读写 | RocketMQ 尚未引入，属未使用而非违规 |
+| CHK-STK-07 | Redis 故障不中断核心链路 | **待确认** | Java 主代码仅 1 处 Redis 字样（配置/注释级），核心链路实际未依赖 Redis | 若后续接入缓存/幂等，须补故障注入复测；当前可判「不依赖」但不能当作已验证 |
+| CHK-STK-08 | 前端权限有服务端校验 | **符合** | 权限双条件在服务端：`AssetService.checkScope` + `requirePermission`（单测 6 例覆盖越权/缺码/超管例外）；E2E 用直调接口验证 | 需补「受限角色绕过界面直调」的现场演示记录 |
+| CHK-STK-09 | 基线外组件均有 DEC 编号 | **待确认** | 当前运行组件：MySQL、Nacos、gRPC、Vue3+Element Plus+ECharts、go-zero、Spring Cloud；未见基线外组件 | 需与 DEC 记录逐项比对后签字 |
+| CHK-STK-10 | 部署形态已标注状态 | **待确认** | ASM-001 剩余部分未决（容器/物理机未定） | 按口径记「待确认（ASM-001）」，不写符合/不符合 |
+| CHK-STK-11 | 敏感配置呈密文状态 | **待确认** | 全部敏感项经环境变量注入，仓库零明文（`application.yml`/`gateway.yaml` 均为占位） | Nacos 密文托管待 ASM-011；当前只能证明「不入仓」，不能证明「已密文」 |
+| CHK-STK-12 | 双栈分工合规 | **符合** | Go 仅承载采集 Agent、采集网关（含告警收敛）；工单/CMDB/权限审计/巡检/自动化/报表/自助端聚合在 Spring Cloud | — |
+| CHK-STK-13 | 前端组件与图表库唯一 | **符合** | `package.json` 仅 Element Plus + ECharts；22 个页面无第二套 UI/图表库 | — |
+
+**小计**：符合 6、未取证 3（01/02/04）、待确认 4。三项原为「偏差/未实现」，现已推进到「实现就位、待环境取证」——**未完成现场取证前仍不得判符合**。
+
+## 二、§8 非功能六类实测
+
+| 类别 | 要求 | 实测 | 结论 |
+|---|---|---|---|
+| §8.1 性能 | 页面响应 ≤2 秒；告警触发到通知 ≤1 分钟 | `scripts/perf/baseline.mjs`：监控总览 P95 66ms、资产/告警/工单/巡检/报表 P95 ≤13ms；告警通知端到端 8.9s | 符合（单机、小数据量；未做容量上限压测） |
+| §8.2 可靠性 | 关键链路失败重试与幂等 | 告警成单幂等（`uk_source`）、脚本执行 `insertExecutionIfAbsent`、升级 `uk_escalation_alert` 抢占、发现回写批次号撞号重试 | 符合（未做故障注入演练） |
+| §8.3 安全 | 采集/指令加密双向认证、探针密钥注册 | **双向 TLS 未实现**：`GrpcClientConfig`/`GrpcServerConfig`/`topology cache` 在 `plaintext=false` 时直接抛错 | 偏差，需 ASM-011 证书体系后补齐 |
+| §8.4 兼容性 | Windows/Linux、SNMP、Chrome/Edge | 仅 Windows 探针跑过；Linux 探针、SNMP 采集、Edge 浏览器未验证 | 未取证 |
+| §8.5 容量 | 接入规模/QPS/保留周期 | ASM-004 未定，未做压测 | 待确认 |
+| §8.6 审计 | 留存 ≥6 个月且可配置、不可物理删除 | 留存天数可配；无删除入口（E2E 404/405）；**新增留存跨度取证**：造一条 200 天前记录后按时间范围检索可检出（`total=1`，`2026-05-21T00:42:02`），且 `information_schema.EVENTS` 中无涉及 `sys_audit_log` 的定时清理事件 | 符合（归档迁移仍未实施，见第五节） |
+
+## 三、九环节演示留证清单（P9 门禁）
+
+| 环节 | 留证方式 | 状态 |
+|---|---|---|
+| ① 持续采集 | `metric_sample` 增量截图 + 探针心跳 | 可现场取证 |
+| ② 实时观测 | 监控页视图与采集结果对照 | 可现场取证 |
+| ③ 告警触发分派 | 注入 → 收敛（merged/suppressed）→ 成单 → 升级记录 | E2E 已覆盖，可现场重放 |
+| ④ 工单流转 | 状态机正向流转 + 非法流转被拒 + 4 条留痕 | E2E 已覆盖 |
+| ⑤ 巡检与自动化 | 批次 PARTIAL 收口 + 脚本 SUCCESS 回读 | E2E 已覆盖 |
+| ⑥ 资产 CMDB | 发现回写、依赖正反查、变更快照 | E2E 覆盖回写，依赖查询需补截图 |
+| ⑦ 员工自助 | 报障同池、申请审批、未评价不得关闭 | E2E 已覆盖 |
+| ⑧ 报表与审计 | 口径下钻、收敛对比、审计三类动作 | E2E 已覆盖 |
+| ⑨ 优化反哺 | 改阈值 → 下轮生效 → 采集继续 | E2E 已覆盖 |
+
+回归命令：`node scripts/e2e/closure-regression.mjs`（当前 73 项断言：2026-12-06 的 71 项全通过；2026-12-07 新增 2 项审计留存断言，已在本地手工实测通过，全量回归待环境重跑）。
+
+## 四、待确认假设（不得当判据）
+
+ASM-001（部署形态）、ASM-002（接口规范）、ASM-003（工期）、ASM-004（容量）、ASM-005（P0-P4 时限）、ASM-006（通知渠道）、ASM-007（SSO）、ASM-008（外部数据源）、ASM-009（多库）、ASM-010（指标存储/保留）、ASM-011（密钥托管）、ASM-012（注册可达）、ASM-013（端准入）、ASM-014（探针归属）、ASM-016（目录级 SLA）、ASM-017（已响应口径）。
+
+## 五、本清单暴露的新缺口（按优先级）
+
+1. **CHK-STK-04 Elasticsearch 回灌重建**：实现与对账接口已就位（`AuditIndexService`），**缺真实 ES 环境实测**；增量同步（RocketMQ）仍未接入。
+2. **CHK-STK-02 APISIX 接入**：配置已就位（`deploy/apisix`），**缺部署取证**；端/域前缀拆分仍属偏差。
+3. **CHK-STK-01 Go 网关注册**：注册器已实现（`internal/nacos` + 4 例单测），**缺部署环境取证**；ASM-012（NAT 后注册地址不可达）未确认。
+4. **§8.3 双向 TLS**：等 ASM-011 证书体系，不能先编码臆造。
+5. **§8.4 兼容性**：需一台 Linux 环境与一次 Edge 冒烟。
+6. **FR 逐条覆盖矩阵**：`docs/fr-coverage.md` 已复核至 53 项：**✅51 / 🟡1 / ❌1**（2026-12-07）。剩余两项均有明确归因，不是开发漏项：CE-10 双向认证等 ASM-011 证书体系，OM-09 真实通知渠道等 ASM-006 渠道选型。
+
+7. **审计归档（分区迁移）未实施**：`sys_audit_log` 建表注释已约定「归档通过分区迁移实现，禁止 DELETE」，但主表仍是普通表，超期数据只能留在主表里（不影响合规，只影响表体积与查询成本）。落地前置条件：①主键 `(id)` → `(id, created_at)`（MySQL 分区要求分区列在所有唯一键内）；②按月 `RANGE COLUMNS(created_at)` 分区并预建未来分区；③归档用 `ALTER TABLE ... EXCHANGE PARTITION` 置换到归档表，全程不出现 DELETE（符合 IR-05）；④`/audit/logs` 查询层需 UNION 归档表，否则归档后查不到。①②属结构性变更，须先在备库演练并在低峰执行，不在此自动实施。
+
+前 3 项实现已就位、待环境取证，剩余动作是环境侧验证而非编码；第 4、5 项依赖决策与环境；第 6 项已闭环；第 7 项属结构性变更，需 DBA 窗口。
+
+> 已闭环：CHK-STK-05（traceId 贯通）。取证方式见上表，日志格式已带 `[traceId]`，跨栈同时透传 `x-trace-id` 与 `traceparent`。
