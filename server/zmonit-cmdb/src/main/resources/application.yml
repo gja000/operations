@@ -128,6 +128,16 @@ zmonit:
     timeout-ms: ${ES_TIMEOUT_MS:5000}
     replicas: ${ES_REPLICAS:0}                          # 单机开发为 0；生产按集群要求调
     retention-days: ${ES_RETENTION_DAYS:183}            # 不得低于 180（§8.6 审计留存 ≥6 个月）
+  # 消息队列（DEC-001 基线 RocketMQ）：审计事件 → ES 检索副本增量同步（CHK-STK-04）
+  # 未部署 broker 时保持 false：此时不做增量同步，检索副本靠 /audit/index/rebuild 全量回灌维护，
+  # 滞后条数由 /audit/index/status 显式报出，不允许「没同步却说一致」。
+  mq:
+    enabled: ${MQ_ENABLED:false}
+    name-server: ${MQ_NAME_SERVER:}
+    audit-topic: ${MQ_AUDIT_TOPIC:zmonit-audit-event}
+    producer-group: ${MQ_PRODUCER_GROUP:zmonit-cmdb-audit-producer}
+    consumer-group: ${MQ_CONSUMER_GROUP:zmonit-audit-indexer}
+    send-timeout-ms: ${MQ_SEND_TIMEOUT_MS:3000}
   # 采集网关（Go / go-zero）：跨栈只允许 gRPC，禁止直连其 ce_* 表
   ce:
     gateway-addr: ${CE_GATEWAY_ADDR:127.0.0.1:9090}      # 网关 gRPC 地址

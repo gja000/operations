@@ -81,6 +81,12 @@
             <version>6.0.53</version>
             <scope>provided</scope>
         </dependency>
+        <!-- 消息队列：DEC-001 基线组件。审计事件经此投递，消费端增量写 ES 检索副本（CHK-STK-04） -->
+        <dependency>
+            <groupId>org.apache.rocketmq</groupId>
+            <artifactId>rocketmq-client</artifactId>
+            <version>5.3.1</version>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>

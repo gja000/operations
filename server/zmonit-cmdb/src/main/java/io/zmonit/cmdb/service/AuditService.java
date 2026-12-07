@@ -1,6 +1,7 @@
 package io.zmonit.cmdb.service;
 
 import io.zmonit.cmdb.auth.CurrentUser;
+import io.zmonit.cmdb.mq.AuditEventPublisher;
 import io.zmonit.cmdb.repo.AuditRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
@@ -31,9 +32,11 @@ public class AuditService {
     private static final int DETAIL_MAX = 900;
 
     private final AuditRepository repo;
+    private final AuditEventPublisher publisher;
 
-    public AuditService(AuditRepository repo) {
+    public AuditService(AuditRepository repo, AuditEventPublisher publisher) {
         this.repo = repo;
+        this.publisher = publisher;
     }
 
     /** 动作码常量，避免各处拼字符串导致口径漂移 */
@@ -84,8 +87,10 @@ public class AuditService {
             safe = safe.substring(0, DETAIL_MAX) + "…";
         }
         try {
-            repo.insert(actorId, actorName, action, targetType, targetId, safe, result,
-                    terminal(), at);
+            long auditId = repo.insert(actorId, actorName, action, targetType, targetId, safe,
+                    result, terminal(), at);
+            // 顺序不可反：先落主存再投递事件。反过来的话 ES 可能出现主库没有的记录（IR-05 主存唯一真源）
+            publisher.publish(auditId, at);
         } catch (RuntimeException e) {
             // 审计失败不阻断业务，但必须显式告警（禁止静默丢审计）
             log.error("审计写入失败 action={} target={}:{} actor={} detail={}",

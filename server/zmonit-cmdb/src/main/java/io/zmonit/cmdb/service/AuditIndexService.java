@@ -40,8 +40,10 @@ import java.util.Map;
  *   <li>按留存期清理过旧索引（副本可随时重建，故可删；审计主存不受影响）。</li>
  * </ol>
  *
- * <p>已知缺口（不在本类掩盖）：增量同步未实现——RocketMQ 未引入（§0.10 要求 ES 由 MQ 消费写入），
- * 因此重建后新产生的审计只在 MySQL，ES 侧会有滞后，由 {@link #status()} 显式报出滞后条数。</p>
+ * <p>增量同步（§0.10「ES 由 RocketMQ 消费写入」）：{@code zmonit.mq.enabled=true} 时，审计落库后投递事件，
+ * 由 {@code AuditEventConsumer} 调用 {@link #indexOne(long)} 按主键回查主存后写入别名，文档 ID = 审计主键，重复消费幂等。
+ * 未启用 MQ 时重建后新产生的审计只在 MySQL，滞后条数由 {@link #status()} 显式报出，措辞区分「已启用」与「未启用」，
+ * 不允许在已接入 MQ 时仍报「增量同步未实现」误导运维。</p>
  */
 @Service
 public class AuditIndexService {
@@ -68,6 +70,8 @@ public class AuditIndexService {
     private final int timeoutMs;
     private final int replicas;
     private final int retentionDays;
+    /** 增量同步是否启用：只影响 status 的措辞，避免「已接入 MQ 却报未实现」误导运维 */
+    private final boolean mqEnabled;
 
     public AuditIndexService(AuditRepository auditRepo,
                              AuditService auditService,
@@ -79,7 +83,8 @@ public class AuditIndexService {
                              @Value("${zmonit.elasticsearch.batch-size:500}") int batchSize,
                              @Value("${zmonit.elasticsearch.timeout-ms:5000}") int timeoutMs,
                              @Value("${zmonit.elasticsearch.replicas:0}") int replicas,
-                             @Value("${zmonit.elasticsearch.retention-days:183}") int retentionDays) {
+                             @Value("${zmonit.elasticsearch.retention-days:183}") int retentionDays,
+                             @Value("${zmonit.mq.enabled:false}") boolean mqEnabled) {
         this.auditRepo = auditRepo;
         this.auditService = auditService;
         this.mapper = mapper;
@@ -96,6 +101,7 @@ public class AuditIndexService {
                     + " 天（§8.6 审计留存不少于 6 个月），当前=" + retentionDays);
         }
         this.retentionDays = retentionDays;
+        this.mqEnabled = mqEnabled;
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(this.timeoutMs)).build();
     }
 
@@ -171,6 +177,31 @@ public class AuditIndexService {
         }
     }
 
+    // ------------------------------------------------------------------ 增量
+
+    /**
+     * 单条增量写入（消费 RocketMQ 事件时调用）。
+     *
+     * <p>按审计主键回查主存再写：ES 只是可重建副本，任何写入都必须以主存为准，
+     * 不直接信任消息体里的字段——消息可能比主存旧，拿旧数据覆盖会把修订掉的详情写回检索侧。</p>
+     *
+     * <p>文档 ID = 审计主键，重复消息覆盖同一文档，天然幂等；写 alias 而非具体索引，
+     * 重建切换别名后增量仍落在当前索引上。</p>
+     *
+     * @return true 已写入；false 表示未启用或主存无此条（已归档），两种情况都不应重试
+     */
+    public boolean indexOne(long auditId) {
+        if (!enabled) {
+            return false;
+        }
+        var row = auditRepo.findById(auditId);
+        if (row.isEmpty()) {
+            return false;
+        }
+        call("PUT", "/" + alias + "/_doc/" + auditId, writeJson(doc(row.get())), "application/json");
+        return true;
+    }
+
     public IndexStatus status() {
         if (!enabled) {
             return new IndexStatus(false, alias, 0, -1, false,
@@ -186,10 +217,17 @@ public class AuditIndexService {
                     "Elasticsearch 不可达：" + e.getMessage() + "；审计检索仍走 MySQL 主存");
         }
         boolean consistent = mysqlRows == esCount;
-        String message = consistent
-                ? "条数一致（" + mysqlRows + " 条）"
-                : "索引落后 " + (mysqlRows - esCount) + " 条：主存 " + mysqlRows + "、索引 " + esCount
-                + "（增量同步未实现，属已知缺口；重新执行重建可对齐）";
+        String message;
+        if (consistent) {
+            message = "条数一致（" + mysqlRows + " 条）";
+        } else if (mqEnabled) {
+            // 已接入 MQ 时落后属消费/刷新延迟，不能报「未实现」——那会把运维引到错误的处置方向
+            message = "索引落后 " + (mysqlRows - esCount) + " 条：主存 " + mysqlRows + "、索引 " + esCount
+                    + "（增量同步已启用：可能是消费积压或索引刷新延迟，可稍后重查或执行重建立即对齐）";
+        } else {
+            message = "索引落后 " + (mysqlRows - esCount) + " 条：主存 " + mysqlRows + "、索引 " + esCount
+                    + "（增量同步未启用（zmonit.mq.enabled=false），检索副本靠全量回灌维护；执行重建可对齐）";
+        }
         return new IndexStatus(true, alias, mysqlRows, esCount, consistent, message);
     }
 

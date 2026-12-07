@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.zmonit.cmdb.auth.CurrentUser;
 import io.zmonit.cmdb.common.ApiException;
+import io.zmonit.cmdb.mq.AuditEventPublisher;
 import io.zmonit.cmdb.repo.AuditRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /**
  * 审计检索副本全量回灌（CHK-STK-04）。
@@ -100,7 +102,7 @@ class AuditIndexServiceTest {
 
     private AuditIndexService service(boolean enabled, int retentionDays) {
         return new AuditIndexService(repo(3), auditSink(), new ObjectMapper(), enabled, baseUrl,
-                "zmonit-audit", "zmonit-audit", 2, 3000, 0, retentionDays);
+                "zmonit-audit", "zmonit-audit", 2, 3000, 0, retentionDays, true);
     }
 
     private AuditRepository repo(int rows) {
@@ -124,7 +126,7 @@ class AuditIndexServiceTest {
     }
 
     private AuditService auditSink() {
-        return new AuditService(null) {
+        return new AuditService(null, mock(AuditEventPublisher.class)) {
             @Override
             public void ok(CurrentUser actor, String action, String targetType, String targetId, String detail) {
                 auditRecords.add("OK " + action + " " + detail);
@@ -221,6 +223,8 @@ class AuditIndexServiceTest {
         AuditIndexService.IndexStatus lagged = svc.status();
         assertFalse(lagged.consistent());
         assertTrue(lagged.message().contains("落后"), lagged.message());
+        // 已接入 MQ 时不得再报「未实现」，否则会把运维引到错误处置方向
+        assertFalse(lagged.message().contains("未实现"), lagged.message());
 
         server.stop(0);
         server = null;

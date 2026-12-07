@@ -1,11 +1,16 @@
 package io.zmonit.cmdb.repo;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Repository;
 
+import java.sql.PreparedStatement;
+import java.sql.Statement;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 审计日志数据访问（IR-05）。
@@ -27,16 +32,49 @@ public class AuditRepository {
                            String terminal, LocalDateTime createdAt) {
     }
 
-    public void insert(long actorId, String actorName, String action, String targetType,
+    /**
+     * 写入一条审计并返回主键。
+     *
+     * <p>返回 id 是为了让检索副本增量同步有稳定业务键：ES 文档 ID 直接用该 id，
+     * 消息重投时按同一 ID 覆盖写，天然幂等（§0.10「文档 ID 用业务唯一键」）。</p>
+     */
+    public long insert(long actorId, String actorName, String action, String targetType,
                        String targetId, String detail, String result, String terminal,
                        LocalDateTime at) {
-        jdbc.update("""
-                INSERT INTO sys_audit_log
-                    (actor_id, actor_name, action, target_type, target_id, detail, result, terminal, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                actorId, actorName == null ? "" : actorName, action,
-                targetType == null ? "" : targetType, targetId == null ? "" : targetId,
-                detail == null ? "" : detail, result, terminal == null ? "" : terminal, at);
+        KeyHolder keys = new GeneratedKeyHolder();
+        jdbc.update(connection -> {
+            PreparedStatement ps = connection.prepareStatement("""
+                    INSERT INTO sys_audit_log
+                        (actor_id, actor_name, action, target_type, target_id, detail, result, terminal, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", Statement.RETURN_GENERATED_KEYS);
+            ps.setLong(1, actorId);
+            ps.setString(2, actorName == null ? "" : actorName);
+            ps.setString(3, action);
+            ps.setString(4, targetType == null ? "" : targetType);
+            ps.setString(5, targetId == null ? "" : targetId);
+            ps.setString(6, detail == null ? "" : detail);
+            ps.setString(7, result);
+            ps.setString(8, terminal == null ? "" : terminal);
+            ps.setObject(9, at);
+            return ps;
+        }, keys);
+        Number key = keys.getKey();
+        return key == null ? 0L : key.longValue();
+    }
+
+    /** 按主键取单条，供增量同步按事件里的 id 回查主存（主存是唯一真源，IR-05） */
+    public Optional<AuditRow> findById(long id) {
+        List<AuditRow> rows = jdbc.query(
+                "SELECT id, actor_id, actor_name, action, target_type, target_id, detail, result,"
+                        + " terminal, created_at FROM sys_audit_log WHERE id = ?",
+                (rs, i) -> new AuditRow(
+                        rs.getLong("id"), rs.getLong("actor_id"), rs.getString("actor_name"),
+                        rs.getString("action"), rs.getString("target_type"),
+                        rs.getString("target_id"), rs.getString("detail"),
+                        rs.getString("result"), rs.getString("terminal"),
+                        rs.getObject("created_at", LocalDateTime.class)),
+                id);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
     /** 查询条件：action 前缀 / 操作人 / 时间范围；null 表示不过滤 */
