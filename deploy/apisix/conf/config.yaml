@@ -9,29 +9,29 @@
 apisix:
   node_listen: 9080          # 唯一对外端口；后端 8081 只绑本机（见 cmdb application.yml server.address）
   enable_ipv6: false
-  enable_admin: true         # 改成 false 可关掉 Admin API，跳过 admin_key 注入
-  allow_admin:
-    - 127.0.0.0/24           # Admin API 只允许本机，禁止对公网开放
-  admin_key:
-    - name: admin
-      key: $ENV://APISIX_ADMIN_KEY
-      role: admin
+  # 独立模式（data_plane + yaml）不提供 Admin API，因此不需要 admin_key；
+  # 路由变更靠改 conf/apisix.yaml 后 reload，天然不存在「控制台手改不留痕」问题（§0.10）。
+  enable_admin: false
 
+# 注意：APISIX 3.9 的 standalone 只能用 role=data_plane + role_data_plane.config_provider=yaml；
+# 写成 role=traditional + role_traditional.config_provider=yaml 会在启动期直接失败
+# （实测报错 matches none of the enum values），此前仓库配置即为此错，已修正。
 deployment:
-  role: traditional
-  role_traditional:
+  role: data_plane
+  role_data_plane:
     config_provider: yaml    # 路由来自 conf/apisix.yaml，不走 etcd
-  admin:
-    admin_listen:
-      ip: 127.0.0.1
-      port: 9180
 
 # 注册发现：与 Java/Go 侧共用同一个 Nacos（§0.10「Nacos」）。
 # 上游按服务名解析，禁止在 APISIX 里写死后端 IP 列表。
+#
+# 注意：host 项会被 APISIX 按 URL 正则校验，$ENV:// 在该字段不生效（实测报
+# failed to match pattern ... with "$ENV://NACOS_ADDR_HTTP"），因此这里给环境默认值，
+# 换环境按部署说明替换本行（容器内访问时改成 Nacos 容器名或可达地址）。
+# Nacos 地址属基础设施坐标，不是密钥；密钥仍由 APISIX_ADMIN_KEY 环境变量注入。
 discovery:
   nacos:
     host:
-      - $ENV://NACOS_ADDR_HTTP   # 形如 http://127.0.0.1:8848
+      - "http://127.0.0.1:8848"
     prefix: /nacos/v1
     fetch_interval: 30           # 服务实例刷新周期（秒）
     weight: 100
@@ -43,7 +43,9 @@ discovery:
 nginx_config:
   error_log_level: warn
   http:
-    access_log: true
-    # 访问日志不记 Authorization / Cookie（§0.10「日志记 Authorization/Cookie」为禁止项）。
-    # APISIX 默认日志格式不含请求头；如需 traceId，用插件或自定义 log_format，勿整包打印头部。
+    # 注意：此项必须是日志文件路径字符串，写成 boolean 会让 APISIX 启动期直接失败
+    # （实测报错 path[nginx_config->http->access_log] expect: string, but got: boolean）
+    access_log: "/usr/local/apisix/logs/access.log"
+    # 只取 traceId 与基础字段；不打印 Authorization / Cookie（§0.10 禁止项）
+    access_log_format: '$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent $request_time "$http_x_trace_id"'
   worker_processes: auto
