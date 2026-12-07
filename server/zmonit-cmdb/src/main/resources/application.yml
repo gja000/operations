@@ -84,6 +84,20 @@ zmonit:
     escalation-scan-interval-ms: ${ALERT_ESCALATION_SCAN_INTERVAL_MS:30000}
     escalation-scan-initial-delay-ms: ${ALERT_ESCALATION_SCAN_INITIAL_DELAY_MS:30000}
     escalation-scan-limit: ${ALERT_ESCALATION_SCAN_LIMIT:100}
+    # IM 渠道（FR-OM-09）：企业微信群机器人。webhook 地址本身即凭据（泄漏即可被任意人发消息），
+    # 只允许环境变量注入；未配置时渠道存在但不发送，由 fallback-inbox 降级为站内消息。
+    im:
+      webhook-url: ${ALERT_IM_WEBHOOK:}
+      timeout-ms: ${ALERT_IM_TIMEOUT_MS:3000}
+    # SMS 渠道（FR-OM-09）：通用 HTTP 网关。短信服务商无统一报文（ASM-006 未定），
+    # 因此请求体由部署方用 body-template 提供，支持 ${phone} 与 ${content} 两个占位符；
+    # 注意该值取自环境变量，Spring 只解析一层占位符，模板内的 ${phone} 不会被二次解析。
+    # headers 的值可写 ${ENV_VAR} 注入鉴权串，避免明文入库。
+    sms:
+      gateway-url: ${ALERT_SMS_GATEWAY:}
+      body-template: ${ALERT_SMS_BODY_TEMPLATE:}
+      receivers: ${ALERT_SMS_RECEIVERS:}        # 值班手机号清单，逗号分隔；未配置则不发送
+      timeout-ms: ${ALERT_SMS_TIMEOUT_MS:3000}
   # 工单中心（P5，FR-OM-11~14）
   # SLA 响应时限的权威值在表 ticket_sla_policy（管理端可调、变更可留痕）；
   # 此处仅为策略表缺配置时的兜底，取需求 §7.1 建议值，缺失会打 WARN 提示补配置。

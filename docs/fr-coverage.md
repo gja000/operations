@@ -42,7 +42,7 @@
 | OM-06 | 告警规则与外部告警接入 | `AlertIngestController`、`alert_rule`、`IngestAlert` | 单测 `alert_test` 9 例 + E2E③「存在已启用的告警分级规则」 | ✅ |
 | OM-07 | P0-P4 分级与级-渠道映射 | 规则表定级、`NotifyService` 按级编排渠道 | E2E③「告警按规则分级到 P0-P4」；级-渠道真实投递见 OM-09 | ✅ |
 | OM-08 | 未响应升级（不是超时关闭） | `AlertEscalationService`、`V2.4__alert_escalation.sql` | 单测 `AlertEscalationServiceTest` 8 例 + E2E③「触发升级」「可追溯」「不重复升级」 | ✅ |
-| OM-09 | 通知渠道投递（电话/IM/短信） | `NotifyChannel` 接口 + 仅 INBOX 真实落地，其余显式降级 | 无真实渠道用例（ASM-006 未定） | 🟡 |
+| OM-09 | 通知渠道投递（电话/IM/短信） | `NotifyChannel` 接口 + `InboxChannel`、`ImChannel`（企业微信机器人，标准 webhook 协议）、`SmsChannel`（通用 HTTP 网关，报文模板由部署方配置，不臆造）；PHONE 待外呼服务商 | 单测 `ImChannelTest` 5 例（未配置不发送 / errcode≠0 不算送达 / 非 2xx 失败 / 升级带【升级】 / 请求体为 msgtype:text）+ `SmsChannelTest` 4 例（模板或号码未配置不发送 / 逐号投递且鉴权头生效 / 内容引号换行转义后仍是合法 JSON / 非 2xx 失败） | 🟡（IM、SMS 已验证；PHONE 缺服务商） |
 | OM-10 | 收敛后成单（幂等，IR-01） | `ingest` 四步收敛 + 自动成单 + `uk_source` | E2E③「同源重复告警被收敛」「不重复成单」 | ✅ |
 | OM-11 | 建单（可关联资产，与告警同池） | `TicketIntakeService`、手工建单、归属冗余自资产 | E2E③「告警已汇入工单中心」+ E2E⑦ 同池断言 | ✅ |
 | OM-12 | 工单状态机与 SLA | `TicketWorkflowService` 转移表、`TicketSlaService` 策略表 | 单测 `TicketTransitionsTest` 4 + `TicketSlaServiceTest` 6 + E2E④ | ✅ |
@@ -93,7 +93,7 @@
 结论：
 
 1. **唯一 ❌ 是 CE-10 双向认证**，被 ASM-011（密钥托管/证书体系）卡住，不能先编码臆造——不是开发漏项。
-2. **唯一剩项 🟡 是 OM-09 真实通知渠道**（电话/IM/短信）→ ASM-006 未确认，当前仅 INBOX 真实落地，接口已抽象隔离，确认后接入即可。
+2. **唯一剩项 🟡 是 OM-09 的电话外呼**：IM（企业微信机器人）与 SMS（通用 HTTP 网关）已真实落地并由 9 例单测覆盖，仅 PHONE 因 ASM-006 未选定外呼服务商而缺口；`NotifyChannel` 已抽象，接入只需新增一个实现类并注入配置。
 3. CE 侧 7 项补齐方式：探针侧用纯单测（自愈/升级/采集项/nonce），网关侧用**真实 MySQL 集成用例**（`ZMONIT_TEST_DSN` 注入，未设时自动 skip），因为 nonce 唯一键、凭据过期、批次过滤、离线标记都是 SQL 语义。
 4. ES-06 / ES-07 补齐方式：服务层单测（`EsServiceRequestApprovalTest` 10 例、`EsUrgeFrequencyTest` 5 例），不依赖外部系统；ES-07 的频控窗口取自 `zmonit.es.urge-interval-minutes`，用例改了配置值验证「窗口来自配置而非常量」。Java 侧单测总数 54 → 69，全通过。
 5. **本表不能替代需求原文核对**：编号语义以 `AGENTS.md` §0.8 与代码注释为准，需产品/需求方逐条签字确认后再作为验收依据。
