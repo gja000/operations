@@ -1018,3 +1018,91 @@ ASM-009 多库未决）；并发下只有一条 `RowsAffected=1` 完成抢占。
   2. Java 与 Go 的跨进程 mTLS 未做实机联调（两侧均编译通过并各自自测）
   3. OM-09 电话外呼仍等 ASM-006 选定服务商
   4. 审计归档（分区迁移）未实施，需 DBA 窗口
+
+---
+
+### [INV-ACCCHK-20261207-01] CHK-STK-04 真实 Elasticsearch 环境回灌重建取证
+
+- 触发方式：自动（承接上一轮取证任务） 触发关键词：场景6（CHK-STK-01~13 逐项判定）+ 场景4（核对部署结果与组件版本）
+- 待验范围：CHK-STK-04（审计索引可删并回灌重建），附带复核全量单测 版本：`1.0.0-SNAPSHOT`（`server/zmonit-cmdb`） 环境：Windows 本机，ES 8.15.3 单节点容器 `zmonit-es`（9200，single-node、security off、512m 堆），MySQL 主存
+- 需求实现核对：`AuditIndexService` 行为点齐备——显式 mapping 建索引 → 键集分页读 `sys_audit_log` → `_bulk` 以审计主键为 `_id` 写入 → 原子切换别名 → 回读条数对账 → 按留存期（下限 180 天）清理旧索引
+- 异常路径核对：单测覆盖 ES 不可达、未启用、对账不一致、留存期违规 4 条；真实环境 ES 宕机演练未做 → 记待补证据（不阻塞本项）
+- 测试证据核对：`mvn -o test` 14 套件 / 84 例 / 失败 0 / 错误 0 / 跳过 0（surefire 报告统一 2026-12-07 11:25:38，无旧报告残留）；无未关闭 P0/P1
+- 部署结果核对：ES 容器 Up 且 9200 可达；Java 以 `ES_INDEX_ENABLED=true`、`ES_URL=http://127.0.0.1:9200` 启动，8081 `/actuator/health` 通过；无基线外组件
+- CHK-STK-01~13：通过 8（01/03/04/05/06/08/12/13）、偏差 1（02，部分符合）、待确认 4（07/09/10/11）、未取证 0
+- 九环节闭环演示：本轮未重跑（回归脚本 `scripts/e2e/closure-regression.mjs` 待环境重跑），不作为本轮判定依据
+- 实测证据（真实 ES，两次重建）：
+  1. 第 1 次：`mysqlRows=112 / indexed=112 / esCount=112 / consistent=true`（1074ms）
+  2. 第 2 次：`mysqlRows=113 / indexed=113 / esCount=113 / failed=0 / consistent=true`（526ms），索引 `zmonit-audit-20261207032839559`
+  3. 别名 `zmonit-audit` 唯一指向新索引，旧索引 `…032702033` 已脱离别名（待留存期清理）；`GET /zmonit-audit/_count`=113
+  4. `_mapping` 为显式字段（action/actorId/actorName/createdAt/detail/id/result/targetId/targetType/terminal），非动态推断
+  5. 滞后检测：主存 113、索引 112 时 `/index/status` 返回 `consistent=false` 且提示「索引落后 1 条」
+- 结论：**通过**（仅限 CHK-STK-04）
+- 不通过项与判据：无
+- 待补证据：①增量同步代码就位（`AuditEventPublisher` 写库后投事件、`AuditEventConsumer` 消费→`indexOne`，`_id`=审计主键幂等）但 `MQ_ENABLED` 默认 false 且无 RocketMQ broker 实机联调，主存新增后仍需手工重建对齐；②超留存期旧索引的物理清理未做时间推进验证（仅单测覆盖）；③ES 宕机时检索降级、写入不阻塞未做实机演练
+- 放行条件：①②③ 属 §0.10 Elasticsearch 规范范围，不阻塞 CHK-STK-04 判定；正式验收前须补 ①（起 broker 做一次端到端增量验证）
+- 遗留风险：ES 为单节点无副本，节点故障即检索不可用；索引定位为可重建副本，主存 MySQL 不受影响，未违反「不得作为唯一数据源」
+
+---
+
+### [INV-ACCCHK-20261207-02] 全项目整体完成度判定（"整体项目落实完成了吗"）
+
+- 触发方式：人工点名（"整体项目落实完成了吗"） 触发关键词：场景1（判定能否验收）+ 场景2（FR 覆盖度）+ 场景6（CHK-STK 逐项）
+- 待验范围：全项目 53 项 FR（CE-01~12 / OM-01~29 / ES-01~12）+ CHK-STK-01~13 + §8 非功能六类 + 九环节 版本：`1.0.0-SNAPSHOT`（含 12 项工作区未提交变更） 环境：Windows 本机单机，MySQL + Nacos + APISIX + ES 容器
+- 需求实现核对：✅52 / 🟡1（FR-OM-09 电话外呼缺服务商，等 ASM-006）/ ❌0；无未实现项
+- 异常路径核对：覆盖 5/8 —— 断网补传（CE-12 单测）、重复投递幂等（`uk_source`）、非法流转被拒（`TicketTransitionsTest`）、未审批执行被拒（`AutomationApprovalGateTest`）、权限越界被拒（`AssetScopeAccessTest`）有证据；缺 ES 宕机降级演练、RocketMQ 增量链路实机联调、Redis 故障注入、维护窗口静默
+- 测试证据核对：`mvn -o test` 14 套件 / 84 例 / 0 失败；Go 侧 `go test ./server/...` 全通过（上轮记录）；E2E `closure-regression.mjs` 现为 73 项断言，其中 2026-12-07 新增 2 项未随全量重跑 → 记待补；未关闭 P0/P1 为 0
+- 部署结果核对：组件版本均在 DEC-001 基线内（MySQL/Nacos/APISIX/gRPC/ES/Vue3+Element Plus+ECharts）；CHK-STK-02 偏差——后端仍以 `--server.address=0.0.0.0` 启动供容器访问，APISIX 上游未接 Nacos 服务名、13 条域前缀未拆分、限流 429 未验证；部署形态 ASM-001 未决
+- CHK-STK-01~13：通过 8（01/03/04/05/06/08/12/13）、偏差 1（02）、待确认 4（07/09/10/11）、未取证 0
+- 九环节闭环演示：未在同一环境、同一版本连续演示（E2E 断言覆盖 ①③④⑤⑥⑦⑧⑨ 片段，非连续演示），按 §5.6 不得计为通过
+- 结论：**待补证据**（功能实现接近完成，整体不得判"已完成"）
+- 不通过项与判据：
+  1. CHK-STK-02（AGENTS-acceptance §5.5）——后端端口未收敛为仅经 APISIX 可达，上游未走 Nacos 服务名
+  2. 九环节未连续演示（§5.6：任一环节中断即不通过）
+  3. 工作区 12 项变更未入库（8 修改 + 4 新增：`mq/` 增量同步包、`MqProperties`、`AuditIndexIncrementalTest` 等），交付物与版本不可对应
+- 待补证据：①RocketMQ broker 就绪后跑一次审计增量端到端；②E2E 73 项在干净环境全量重跑；③九环节同版本连续演示并留证；④§8.4 Linux 探针 / Edge / SNMP；⑤Redis 故障注入；⑥CHK-STK-07/09/10/11 判定材料（07 需缓存接入或明确「不依赖」结论、09 需 DEC 逐项签字、10 需 ASM-001 定稿、11 需 ASM-011 密文托管）
+- 放行条件：①②③ 为放行硬前置；①③ 与 CHK-STK-02 整改可并行；④⑤ 在验收环境窗口内补；⑥ 依赖决策（ASM-001/011）
+- 遗留风险：ASM-001（部署形态）、ASM-002（错误码/报文）、ASM-004（容量）、ASM-006（电话外呼）、ASM-011（密文托管）未决，对应能力只能算「实现就位、口径待定」；ES 单节点无副本、MQ 默认关闭，关键链路当前实为单机形态验证
+
+---
+
+### [INV-DEVGUARD-20261207-03] 审计检索副本增量同步联调前后的开发期约束检查
+
+- 触发场景：§二-1（改 `.java`/`pom.xml`/`application.yml` 与部署配置）、§二-5（审计写入与检索）、§二-6（RocketMQ 主题、Elasticsearch 索引）
+- 目标 FR：FR-OM-29（审计可查、留存可配）、FR-OM-24~26 报表口径的数据来源
+- 需求依据：§8.6 审计留存 ≥6 个月；AGENTS.md §0.10（ES 由 MQ 消费写入、文档 ID 用业务唯一键、索引可删可回灌）、§0.5 禁止把 ES 作唯一数据源、IR-05 审计不可删
+- 输入完整性：FR 有；章节有；端 OM；落点明确（`service/AuditIndexService`、`mq/*`、`application.yml`、`deploy/rocketmq`）；假设无新增
+- 假设变动：无新增；引用 ASM-001（部署形态，容器仅用于本机取证）、ASM-011（broker 无鉴权配置，仅开发环境）
+- 影响面：端 OM；模块 审计写入/检索副本；数据实体 `sys_audit_log`（主存不变）、ES 索引；下游 报表与审计检索链路；未触碰跨栈通道（Java→RocketMQ→Java 自消费）
+- 执行步骤摘要：起 RocketMQ 单机（namesrv+broker，`broker.conf` 落 `deploy/rocketmq`）→ 建主题 `zmonit-audit-event` → 以 `MQ_ENABLED=true` 启服务 → 写审计验证增量入索引 → 停 broker 验证主链路不中断 → 修正 `status()` 措辞（启用 MQ 时不得再报「未实现」）→ 全量单测
+- 技术栈核对：Java/Spring Cloud + `rocketmq-client` 5.3.1（DEC-001 基线组件，非基线外）；未新增跨栈直连；ES 仍为可重建副本，主存 MySQL 未变
+- 自测覆盖：
+  - 正常：写审计（ES 报障）后 ES 条数 114→115、`_id`=审计主键；重建后 117=117；重建自身审计由消费者补齐 119=119
+  - 边界：broker 停机时业务调用成功、审计落主存（117→118），`/index/status` 报「落后 1 条」且措辞为「已启用」；重启 broker 后停机期事件不自愈，重建后 118=118
+  - 幂等：文档 `_id`=审计主键，重复消费覆盖同一文档；`mvn -o test` 84 例全通过（含 `AuditIndexIncrementalTest` 3 例）
+- 铁律自检：IR-05 通过（未新增任何删除入口，索引按留存期清理、主存只追加）；IR-09 通过（幂等靠 `_id`，失败重投由 RocketMQ 重试，落库失败不回滚主存）；IR-11 通过（broker 无 ACL 属 ASM-011 范畴，配置未写死口令）；其余不涉及
+- 产出：`deploy/rocketmq/conf/broker.conf`；`AuditIndexService`（`mqEnabled` 注入 + status 措辞 + javadoc 对齐现状）；`AuditIndexServiceTest`/`AuditIndexIncrementalTest` 构造参数与断言
+- 失败处理：Windows 下 `Start-Process` 带重定向启动的进程随终端退出被杀（日志出现 `^C`），改为 `-WindowStyle Hidden` + `-Dlogging.file.name`；`mvn package` 报 PluginExecutionException 因运行中的 jar 被占用，改为先停进程再打包
+- 完成标准达成：①是；②是；③是；④是（broker 地址/主题/开关均配置项）；⑤是；⑥是；⑦是
+- 遗留：
+  1. broker 单机无 HA、无 ACL，仅本机取证形态（ASM-001/ASM-011 未决）
+  2. 停机期间未投事件不会自愈，只有重建与 status 对账两道补偿
+  3. 旧索引按留存期清理未做时间推进验证
+
+---
+
+### [INV-ACCCHK-20261207-03] 审计检索副本增量同步与故障降级的验收取证
+
+- 触发方式：自动（承接 CHK-STK-04 剩余缺口） 触发关键词：场景4（部署结果与组件版本）+ 场景6（CHK-STK 逐项）
+- 待验范围：CHK-STK-04 增量同步分支 + §5.2「依赖组件故障」；版本 `1.0.0-SNAPSHOT`（本地重新打包，11:47）；环境 Windows 单机 + RocketMQ 5.3.1（namesrv 9876 / broker 10911，容器）、ES 8.15.3 单节点
+- 需求实现核对：`AuditEventPublisher`（写库后投事件）→ RocketMQ → `AuditEventConsumer`（按主键回查主存后写别名），文档 `_id`=审计主键
+- 异常路径核对：本项补上「消息队列故障」一条——broker 停机时业务调用成功、审计照常落库、status 显式报滞后；恢复靠重建对账（诚实标注不自愈）
+- 测试证据核对：`mvn -o test` 14 套件 / 84 例 / 0 失败；实测记录见下
+- 部署结果核对：RocketMQ 镜像 `apache/rocketmq:5.3.1`（DEC-001 基线组件，非基线外）；主题 `zmonit-audit-event` 已显式创建（8 读写队列）；无跨栈直连
+- CHK-STK-01~13：CHK-STK-04 结论由「符合（增量未联调）」升为「符合（含增量与降级取证）」
+- 九环节闭环演示：未重跑，不作为本轮依据
+- 实测证据：①增量 114→115、`_doc/116`/`_doc/117` 可直查；②重建 117=117；③停 broker 写入成功（118）、status「落后 1 条…增积压或刷新延迟」；④重启 broker 后仍 118≠117（不自愈）→ 重建 118=118；⑤重建自身审计经消费补齐 119=119
+- 结论：通过（仅限 CHK-STK-04 增量分支）
+- 待补证据：broker HA 与主题 ACL、旧索引时间推进清理
+- 放行条件：不阻塞；生产化项随 ASM-001/ASM-011 一并收口
+- 遗留风险：停机窗口内的审计事件只能靠重建补齐，重建本身是全量扫描，大表时需限流窗口

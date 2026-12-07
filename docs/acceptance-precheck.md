@@ -12,7 +12,7 @@
 | CHK-STK-01 | 双栈服务全部在 Nacos 可发现 | **符合**（2026-12-07 实测） | 新增 `server/zmonit-gateway/internal/nacos`：注册 + 心跳 + 注销（走 Nacos OpenAPI，零新增依赖），单测 `registrar_test.go` 4 例覆盖注册/心跳/注销/未启用/非法配置/服务端 500；`gateway.yaml` 默认 `Nacos.Enabled=false`（ASM-012 未确认，注册 IP 在 NAT 后不可达） | 已取证：本机起 Nacos 2.3.2 standalone，网关置 `Nacos.Enabled=true` 后 `GET /nacos/v1/ns/instance/list?serviceName=zmonit-gateway` 返回 `hosts=1, ip=192.168.100.198:9090`。同时实锤 ASM-012：注册上报的是开发机内网 IP，服务器侧不可达 |
 | CHK-STK-02 | APISIX 为唯一南北向入口 | **部分符合**（2026-12-07 实测） | 新增 `deploy/apisix/conf/{config,apisix}.yaml`：`node_listen=9080`、13 条按域路由、上游走 Nacos 服务名、按路由限流与超时、admin_key 由环境变量注入；`application.yml` 的 `server.address` 默认改为 `127.0.0.1`，HTTP 不再对外直开。**APISIX 尚未在本机部署运行** | 已取证：APISIX 3.9.1 standalone（`deployment.role=data_plane` + yaml provider）挂载 `/api/v1/*` 路由，经 9080 访问返回与直连一致（`total=5`）。未达标项：①上游用宿主网关 IP 直连，未接 Nacos 服务名发现；②为让容器跨网络访问后端，临时以 `--server.address=0.0.0.0` 启动，「外机不可直连 8081」在此形态下不成立；③仅 1 条路由，13 条域前缀拆分未做；④限流 429 未验证 |
 | CHK-STK-03 | 审计主存为 MySQL 追加表且可完整检出 | **符合** | `sys_audit_log` 只 INSERT；`GET /audit/logs` 支持 action/actor/时间过滤；无 DELETE 入口（E2E 已验证 404/405）；留存跨度已取证：200 天前记录按时间范围可检出（见第二节） | 归档（分区迁移）尚未实施——需先把主键改为 `(id, created_at)` 才能分区，且查询层要 UNION 归档表，属结构性变更，待 DBA 窗口与 ASM-010/004 结论（方案见第五节第 7 条） |
-| CHK-STK-04 | Elasticsearch 索引可删并回灌重建 | **未取证（实现就位）** | 新增 `AuditIndexService`（`POST /api/v1/audit/index/rebuild`、`GET /api/v1/audit/index/status`）：建显式 mapping 索引 → 键集分页读 `sys_audit_log` → `_bulk` 写入（`_id`=审计主键，重复回灌不产生重复文档）→ 原子切换别名 → 回读条数对账 → 按留存期清理旧索引（下限 180 天）；单测 8 例用本地 HTTP 桩覆盖成功/对账不一致/ES 不可达/未启用/留存期违规。**本机无 Elasticsearch 实例，未做真实环境验证** | 在真实 ES 上执行一次重建并记录 `mysqlRows == esCount`；增量同步（RocketMQ 消费写入）未实现，`/index/status` 会显式报出滞后条数 |
+| CHK-STK-04 | Elasticsearch 索引可删并回灌重建 | **符合**（2026-12-07 真实 ES 实测） | `AuditIndexService`（`POST /api/v1/audit/index/rebuild`、`GET /api/v1/audit/index/status`）：显式 mapping 索引 → 键集分页读 `sys_audit_log` → `_bulk` 写入（`_id`=审计主键，重复回灌不产生重复文档）→ 原子切换别名 → 回读条数对账 → 按留存期清理旧索引（下限 180 天）；单测 8 例覆盖成功/对账不一致/ES 不可达/未启用/留存期违规。**真实环境（ES 8.15.3 单节点容器 `zmonit-es`，`ES_INDEX_ENABLED=true`）连跑两次重建**：①`mysqlRows=112 / indexed=112 / esCount=112 / consistent=true`（1074ms）；②`mysqlRows=113 / indexed=113 / esCount=113 / failed=0 / consistent=true`（526ms），索引 `zmonit-audit-20261207032839559`，别名 `zmonit-audit` 唯一指向新索引（旧索引 `…032702033` 已脱离别名，待留存期清理），`GET /zmonit-audit/_count`=113，`_mapping` 为显式 keyword/date 字段而非动态推断 | 增量同步**已联调（2026-12-07 实测，RocketMQ 5.3.1 单机 namesrv+broker）**：写一条审计（自助报障）后 ES 条数同步 +1，`_id`=审计主键（116/117 可直接 `_doc` 命中）；重建对齐后连续写入仍保持一致（117=117、119=119）。**故障降级**：停 broker 后业务调用仍成功、审计照常落主存（118 条），`/index/status` 报落后且措辞区分「已启用」；重启 broker 后停机期间未投的事件不自愈（补偿靠重建 + status 对账），重建后 118=118。剩余缺口：旧索引物理删除未做时间推进验证（单测已覆盖留存期违规分支）；broker 单机无 HA、主题权限未配 |
 | CHK-STK-05 | 九环节跨栈链路 traceId 贯通 | **符合** | HTTP→Java→gRPC→Go 与 Go→Java 双向均实测同一 id：`-H 'X-Trace-Id: abc1…7890'` 调 `/alerts`，Java 入站与出站两行、Go 入站与 stat 两行同为该 id；重启网关触发拓扑拉取，Go 出站 `e927f6df…` 与 Java 入站 `e927f6df…` 一致 | 待接入 APISIX 后把入口头透传补上（网关目前未部署，不构成链路断点） |
 | CHK-STK-06 | 跨栈通道仅 gRPC 与 RocketMQ | **符合** | Java↔Go 全部经 gRPC（`AlertQueryClient`/`TaskDispatchClient`/`ProbeQueryClient`）；无跨栈连库、无共享表读写 | RocketMQ 尚未引入，属未使用而非违规 |
 | CHK-STK-07 | Redis 故障不中断核心链路 | **待确认** | Java 主代码仅 1 处 Redis 字样（配置/注释级），核心链路实际未依赖 Redis | 若后续接入缓存/幂等，须补故障注入复测；当前可判「不依赖」但不能当作已验证 |
@@ -23,7 +23,7 @@
 | CHK-STK-12 | 双栈分工合规 | **符合** | Go 仅承载采集 Agent、采集网关（含告警收敛）；工单/CMDB/权限审计/巡检/自动化/报表/自助端聚合在 Spring Cloud | — |
 | CHK-STK-13 | 前端组件与图表库唯一 | **符合** | `package.json` 仅 Element Plus + ECharts；22 个页面无第二套 UI/图表库 | — |
 
-**小计**：符合 6、未取证 3（01/02/04）、待确认 4。三项原为「偏差/未实现」，现已推进到「实现就位、待环境取证」——**未完成现场取证前仍不得判符合**。
+**小计**：符合 8（01/03/04/05/06/08/12/13）、偏差 1（02 记「部分符合」）、待确认 4（07/09/10/11）、未取证 0。01 与 04 已于 2026-12-07 完成环境取证；02 剩余差距为上游未接 Nacos 服务名、13 条域前缀未拆分、限流 429 未验证。
 
 ## 二、§8 非功能六类实测
 
@@ -58,9 +58,9 @@ ASM-001（部署形态）、ASM-002（接口规范）、ASM-003（工期）、AS
 
 ## 五、本清单暴露的新缺口（按优先级）
 
-> **2026-12-07 取证记录**：USTC mirror 失效导致首轮拉取全部失败；更换 registry mirror（daocloud / 1panel / 1ms.run）后 Nacos（1.27GB）与 APISIX（468MB）拉取成功，CHK-STK-01 取证通过、CHK-STK-02 部分通过（判定见第一节）。CHK-STK-04（ES 回灌重建）仍缺 ES 实例与 RocketMQ 增量同步链路。
+> **2026-12-07 取证记录**：USTC mirror 失效导致首轮拉取全部失败；更换 registry mirror（daocloud / 1panel / 1ms.run）后 Nacos（1.27GB）与 APISIX（468MB）拉取成功，CHK-STK-01 取证通过、CHK-STK-02 部分通过（判定见第一节）。随后 elasticsearch:8.15.3 镜像拉取完成，起单节点容器 `zmonit-es`（9200）后 CHK-STK-04 完成真实环境取证（重建 + 对账 + 别名切换，判定见第一节）。
 
-1. **CHK-STK-04 Elasticsearch 回灌重建**：实现与对账接口已就位（`AuditIndexService`），**缺真实 ES 环境实测**；增量同步（RocketMQ）仍未接入。
+1. **CHK-STK-04 已取证（含增量同步）**：真实 ES 上重建 `mysqlRows == esCount`、别名原子切换、mapping 显式；RocketMQ 单机实测增量写审计后 ES 条数同步 +1、`_id`=审计主键幂等，broker 停机时业务不中断且 status 显式报滞后。剩余为生产化项：broker HA、主题 ACL、旧索引时间推进清理验证。
 2. **CHK-STK-02 APISIX 接入**：已部分取证（经 9080 可访问后端，返回与直连一致）；剩上游改 Nacos 发现、13 条域前缀拆分、限流 429 验证。
 3. **CHK-STK-01 Go 网关注册**：已取证（实例可见）；ASM-012 实锤——注册上报内网 IP `192.168.100.198`，服务器侧不可达，需在部署环境用可达地址或按 DEC 引入穿透方案。
 4. **§8.3 双向 TLS**：已用自签 CA 落地（`go run ./cmd/gencerts`），并有真实握手用例；生产只需按 ASM-011 体系替换证书文件，不改代码。剩余：Java↔Go 跨进程联调未做。
@@ -69,6 +69,6 @@ ASM-001（部署形态）、ASM-002（接口规范）、ASM-003（工期）、AS
 
 7. **审计归档（分区迁移）未实施**：`sys_audit_log` 建表注释已约定「归档通过分区迁移实现，禁止 DELETE」，但主表仍是普通表，超期数据只能留在主表里（不影响合规，只影响表体积与查询成本）。落地前置条件：①主键 `(id)` → `(id, created_at)`（MySQL 分区要求分区列在所有唯一键内）；②按月 `RANGE COLUMNS(created_at)` 分区并预建未来分区；③归档用 `ALTER TABLE ... EXCHANGE PARTITION` 置换到归档表，全程不出现 DELETE（符合 IR-05）；④`/audit/logs` 查询层需 UNION 归档表，否则归档后查不到。①②属结构性变更，须先在备库演练并在低峰执行，不在此自动实施。
 
-前 3 项实现已就位、待环境取证，剩余动作是环境侧验证而非编码；第 4、5 项依赖决策与环境；第 6 项已闭环；第 7 项属结构性变更，需 DBA 窗口。
+第 1 项已取证（余增量同步编码）；第 2 项待补域前缀与限流验证；第 3 项已取证、受 ASM-012 阻塞；第 4、5 项依赖决策与环境；第 6 项已闭环；第 7 项属结构性变更，需 DBA 窗口。
 
 > 已闭环：CHK-STK-05（traceId 贯通）。取证方式见上表，日志格式已带 `[traceId]`，跨栈同时透传 `x-trace-id` 与 `traceparent`。
