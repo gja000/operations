@@ -7,8 +7,15 @@ ProbeKey: ""
 
 # --- 接入 ---
 GatewayAddr: 127.0.0.1:9090
-Plaintext: true                # 仅本地开发；生产必须双向 TLS（证书体系待 ASM-011）
+Plaintext: true                # 仅本地开发；生产必须双向 TLS（FR-CE-10）
 AgentVersion: 0.1.0
+
+# --- 双向 TLS（FR-CE-10，§8.3）：Plaintext=false 时三项缺一即拒绝启动 ---
+# 证书由安装包预置到探针侧，不通过配置正文下发；本地联调可用 cmd/gencerts 生成。
+TLSCAFile: ./certs/ca.crt
+TLSCertFile: ./certs/client.crt
+TLSKeyFile: ./certs/client.key
+TLSServerName: ""              # 留空按 GatewayAddr 推导；证书 SAN 不匹配时显式指定
 
 # --- 纳管（FR-CE-08）：注册时上报，供按组下发任务 ---
 GroupName: ""

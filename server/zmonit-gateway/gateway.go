@@ -29,7 +29,6 @@ import (
 	"github.com/gja000/operations/server/zmonit-gateway/internal/watchdog"
 	"github.com/zeromicro/go-zero/core/conf"
 	"github.com/zeromicro/go-zero/core/logx"
-	"github.com/zeromicro/go-zero/zrpc"
 	"google.golang.org/grpc"
 )
 
@@ -57,7 +56,8 @@ func main() {
 	topoCache, err := topology.New(topology.Config{
 		Enabled:         c.Topology.Enabled,
 		Endpoint:        c.Topology.Endpoint,
-		Plaintext:       c.Topology.Plaintext,
+		// 拓扑通道与网关共用 TLS 开关：网关开了 mTLS，拓扑通道不得留在明文
+		Plaintext: c.Topology.Plaintext && !c.Tls.Enabled,
 		RefreshInterval: time.Duration(c.Topology.RefreshSec) * time.Second,
 		CallTimeout:     time.Duration(c.Topology.CallTimeoutMs) * time.Millisecond,
 		PageSize:        int32(c.Topology.PageSize),
@@ -67,6 +67,11 @@ func main() {
 		MaxNodes:        c.Topology.MaxNodes,
 		MaxEdges:        c.Topology.MaxEdges,
 		RelationTypes:   c.Topology.RelationTypes,
+		// 拓扑通道的 TLS 与网关自身共用同一套证书配置：同一进程内不引入第二套信任源
+		CAFile:     c.Tls.CAFile,
+		CertFile:   c.Tls.CertFile,
+		KeyFile:    c.Tls.KeyFile,
+		ServerName: c.Tls.ServerName,
 	})
 	if err != nil {
 		logx.Must(fmt.Errorf("拓扑快照通道初始化失败: %w", err))
@@ -106,23 +111,43 @@ func main() {
 	// 先同步拉一次快照（失败不阻塞启动，由周期任务补偿），再进入周期刷新
 	topoCache.Start(ctx)
 
-	srv := zrpc.MustNewServer(c.RpcServerConf, func(grpcServer *grpc.Server) {
-		// 探针接入服务（对外，mTLS）
-		cev1.RegisterAgentGatewayServer(grpcServer, server.NewAgentGatewayServer(gateway))
-		// 探针对内查询服务（供 OM/CE 管理端经 gRPC 读取，Java 侧不直连 ce_probe）
-		// 生产应拆分为独立端口并只在内网暴露，当前开发期同端口注册。
-		cev1.RegisterProbeQueryServer(grpcServer, server.NewProbeQueryServer(probeQuery))
-		// 告警服务（P4）：alert 表属主在本网关，Java 工单侧经 gRPC 读取与回写状态
-		cev1.RegisterAlertQueryServer(grpcServer, server.NewAlertQueryServer(alerts))
-		// 监控观测（P3）：metric_sample 属主在本网关，Java 监控中心经 gRPC 只读查询
-		cev1.RegisterMonitorQueryServer(grpcServer, server.NewMonitorQueryServer(monitor))
-		// 任务下发通道（P6）：巡检与自动化经此下发，Java 侧不直连 ce_task
-		cev1.RegisterTaskDispatchServer(grpcServer, server.NewTaskDispatchServer(gateway))
-	})
-	defer srv.Stop()
+	// 传输安全（FR-CE-10，§8.3）：探针上报与指令下发必须加密并双向认证。
+	// 说明：go-zero zrpc 的服务端封装（v1.11.0）未开放 TransportCredentials 入口，
+	// 为落地双向 TLS 直接使用 grpc.NewServer；注册发现仍走既有 Nacos 实现，
+	// 未新增第二套注册/配置机制（§0.9 红线）。
+	creds, err := c.Tls.Credentials()
+	if err != nil {
+		logx.Must(fmt.Errorf("gRPC 双向 TLS 初始化失败: %w", err))
+	}
+	serverOpts := []grpc.ServerOption{
+		// 链路标识：接住 Java 经 metadata 传来的 traceId，入口日志带 trace_id（CHK-STK-05）
+		grpc.ChainUnaryInterceptor(tracex.UnaryServerInterceptor()),
+	}
+	if creds != nil {
+		serverOpts = append(serverOpts, grpc.Creds(creds))
+		logx.Infof("gRPC 已启用双向 TLS：客户端证书必验（Tls.Enabled=true）")
+	} else {
+		logx.Infof("gRPC 使用明文（Tls.Enabled=false），仅限本地开发；生产必须启用双向 TLS")
+	}
 
-	// 链路标识：接住 Java 经 metadata 传来的 traceId，入口日志带 trace_id（CHK-STK-05）
-	srv.AddUnaryInterceptors(tracex.UnaryServerInterceptor())
+	lis, err := net.Listen("tcp", c.ListenOn)
+	if err != nil {
+		logx.Must(fmt.Errorf("监听失败 %s: %w", c.ListenOn, err))
+	}
+
+	grpcServer := grpc.NewServer(serverOpts...)
+	// 探针接入服务（对外，生产必须 mTLS）
+	cev1.RegisterAgentGatewayServer(grpcServer, server.NewAgentGatewayServer(gateway))
+	// 探针对内查询服务（供 OM/CE 管理端经 gRPC 读取，Java 侧不直连 ce_probe）
+	// 生产应拆分为独立端口并只在内网暴露，当前开发期同端口注册。
+	cev1.RegisterProbeQueryServer(grpcServer, server.NewProbeQueryServer(probeQuery))
+	// 告警服务（P4）：alert 表属主在本网关，Java 工单侧经 gRPC 读取与回写状态
+	cev1.RegisterAlertQueryServer(grpcServer, server.NewAlertQueryServer(alerts))
+	// 监控观测（P3）：metric_sample 属主在本网关，Java 监控中心经 gRPC 只读查询
+	cev1.RegisterMonitorQueryServer(grpcServer, server.NewMonitorQueryServer(monitor))
+	// 任务下发通道（P6）：巡检与自动化经此下发，Java 侧不直连 ce_task
+	cev1.RegisterTaskDispatchServer(grpcServer, server.NewTaskDispatchServer(gateway))
+	defer grpcServer.GracefulStop()
 
 	// 离线看门狗：心跳缺失产生离线事件，经告警收敛链路决定是否通知与成单（FR-CE-08 / IR-01）
 	go watchdog.New(c, st, watchdog.NewAlertNotifier(c, alerts)).Start(ctx)
@@ -131,7 +156,9 @@ func main() {
 	go watchdog.NewTaskReclaimer(c, st).Start(ctx)
 
 	logx.Infof("采集网关启动 listen=%s", c.ListenOn)
-	srv.Start()
+	if err := grpcServer.Serve(lis); err != nil {
+		logx.Must(fmt.Errorf("gRPC 服务异常退出: %w", err))
+	}
 }
 
 // listenPort 从 ListenOn 取注册端口：端口只在配置里写一份，避免注册端口与实际监听端口漂移。

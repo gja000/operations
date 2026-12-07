@@ -22,9 +22,11 @@ import (
 	"time"
 
 	cmdbv1 "github.com/gja000/operations/api/cmdb/v1"
+	"github.com/gja000/operations/server/internal/tlsutil"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/tracex"
 	"github.com/zeromicro/go-zero/core/logx"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
@@ -139,6 +141,12 @@ type Config struct {
 	MaxNodes        int
 	MaxEdges        int
 	RelationTypes   []string
+
+	// 双向 TLS（FR-CE-10）：Plaintext=false 时四项路径必须可读，缺项即报错
+	CAFile     string
+	CertFile   string
+	KeyFile    string
+	ServerName string
 }
 
 // Cache 拓扑快照缓存
@@ -179,15 +187,28 @@ func New(cfg Config) (*Cache, error) {
 	if strings.TrimSpace(cfg.Endpoint) == "" {
 		return nil, errors.New("topology: 已启用但 Endpoint 为空")
 	}
-	if !cfg.Plaintext {
-		// 双向 TLS 证书体系待 ASM-011 确认，禁止静默降级为明文
-		return nil, errors.New("topology: 生产模式需先配置 gRPC 双向 TLS 证书，当前未实现，请勿关闭 plaintext")
+	var transport credentials.TransportCredentials
+	if cfg.Plaintext {
+		logx.Infof("拓扑快照通道使用明文，仅限本地开发；生产必须启用双向 TLS target=%s", cfg.Endpoint)
+		transport = insecure.NewCredentials()
+	} else {
+		// 双向 TLS：证书不完整直接失败，禁止静默降级为明文
+		creds, err := tlsutil.Files{
+			CAFile:     cfg.CAFile,
+			CertFile:   cfg.CertFile,
+			KeyFile:    cfg.KeyFile,
+			ServerName: cfg.ServerName,
+		}.ClientCredentials()
+		if err != nil {
+			return nil, fmt.Errorf("topology: 双向 TLS 初始化失败: %w", err)
+		}
+		transport = creds
+		logx.Infof("拓扑快照通道已启用双向 TLS target=%s", cfg.Endpoint)
 	}
-	logx.Infof("拓扑快照通道使用明文，仅限本地开发；生产必须启用双向 TLS target=%s", cfg.Endpoint)
 
 	// 拉快照时把 trace_id 一并带给 Java，两侧日志可按同一 id 对账（CHK-STK-05）
 	conn, err := grpc.NewClient(cfg.Endpoint,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithTransportCredentials(transport),
 		grpc.WithChainUnaryInterceptor(tracex.UnaryClientInterceptor()))
 	if err != nil {
 		return nil, fmt.Errorf("topology: 建立 gRPC 通道失败: %w", err)

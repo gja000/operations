@@ -5,8 +5,10 @@ package config
 import (
 	"errors"
 
+	"github.com/gja000/operations/server/internal/tlsutil"
 	"github.com/gja000/operations/server/zmonit-gateway/internal/nacos"
 	"github.com/zeromicro/go-zero/zrpc"
+	"google.golang.org/grpc/credentials"
 )
 
 type Config struct {
@@ -64,6 +66,20 @@ type Config struct {
 	// 注册发现（CHK-STK-01）：ASM-001 部署形态与 ASM-012 注册可达性未确认前默认关闭。
 	// 只注册自身，不在此做服务发现——网关调下游仍走配置文件地址（禁止第二套发现机制）。
 	Nacos nacos.Config `json:",optional"`
+
+	// 双向 TLS（FR-CE-10，§8.3）：探针上报与指令下发必须加密并双向认证。
+	// Enabled=true 时 CA/Cert/Key 必须齐备，缺项拒绝启动，禁止静默降级为明文。
+	Tls TlsConf `json:",optional"`
+}
+
+// TlsConf 双向 TLS 证书路径（只放路径，不放内容；密钥由挂载或环境变量提供，G-17）。
+type TlsConf struct {
+	Enabled  bool   `json:",default=false"`
+	CAFile   string `json:",optional"`
+	CertFile string `json:",optional"`
+	KeyFile  string `json:",optional"`
+	// ServerName 仅客户端侧使用：证书 CN/SAN 与目标地址不一致时显式指定，避免关掉校验
+	ServerName string `json:",optional"`
 }
 
 // TopologyConf 拓扑快照通道与抑制策略。
@@ -156,5 +172,29 @@ func (c Config) Validate() error {
 	if err := c.Nacos.Validate(); err != nil {
 		return err
 	}
+	// 双向 TLS（CE-10）：启用即要求证书齐备可读，缺项在启动期暴露而不是运行期静默明文
+	if c.Tls.Enabled {
+		if err := c.Tls.files().Validate("网关 gRPC 服务端"); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// files 转成证书装配入参，避免在 gateway 与 config 两处重复拼字段。
+func (t TlsConf) files() tlsutil.Files {
+	return tlsutil.Files{
+		CAFile:     t.CAFile,
+		CertFile:   t.CertFile,
+		KeyFile:    t.KeyFile,
+		ServerName: t.ServerName,
+	}
+}
+
+// Credentials 按配置产出服务端凭据；未启用 TLS 时返回 nil，由调用方走明文。
+func (t TlsConf) Credentials() (credentials.TransportCredentials, error) {
+	if !t.Enabled {
+		return nil, nil
+	}
+	return t.files().ServerCredentials()
 }

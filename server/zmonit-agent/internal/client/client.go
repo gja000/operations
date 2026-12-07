@@ -47,7 +47,17 @@ type Client struct {
 
 // New 建立连接（lazy，不在此处注册）
 func New(cfg config.Config) (*Client, error) {
-	conn, err := grpc.NewClient(cfg.GatewayAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// 传输安全（FR-CE-10，§8.3）：生产必须双向 TLS；Plaintext=true 仅限本地开发。
+	// 证书缺项时直接失败而不是退回明文，避免「配错了照样能跑」。
+	transport := insecure.NewCredentials()
+	if !cfg.Plaintext {
+		creds, err := cfg.TLSFiles().ClientCredentials()
+		if err != nil {
+			return nil, fmt.Errorf("双向 TLS 初始化失败: %w", err)
+		}
+		transport = creds
+	}
+	conn, err := grpc.NewClient(cfg.GatewayAddr, grpc.WithTransportCredentials(transport))
 	if err != nil {
 		return nil, fmt.Errorf("连接网关失败: %w", err)
 	}

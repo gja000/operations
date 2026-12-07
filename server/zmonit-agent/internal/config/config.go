@@ -4,7 +4,11 @@
 // 敏感项（probe_key）只经环境变量注入，配置文件与仓库内不出现明文（§0.11 ⑥、G-17）。
 package config
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/gja000/operations/server/internal/tlsutil"
+)
 
 type Config struct {
 	// 身份：probe_id 与 probe_key 由安装时预置，二者共同构成注册凭据（FR-CE-07）
@@ -13,8 +17,15 @@ type Config struct {
 
 	// 接入
 	GatewayAddr  string `json:",default=127.0.0.1:9090"`
-	Plaintext    bool   `json:",default=true"` // 仅本地开发；生产必须双向 TLS（ASM-011）
+	Plaintext    bool   `json:",default=true"` // 仅本地开发；生产必须双向 TLS（FR-CE-10）
 	AgentVersion string `json:",default=0.1.0"`
+
+	// 双向 TLS（FR-CE-10，§8.3）：Plaintext=false 时三项必须齐备可读。
+	// 探针部署在客户资产侧，证书由安装包预置，不通过配置正文下发。
+	TLSCAFile     string `json:",optional"`
+	TLSCertFile   string `json:",optional"`
+	TLSKeyFile    string `json:",optional"`
+	TLSServerName string `json:",optional"`
 
 	// 纳管：分组与标签，注册时上报，支持按组下发（FR-CE-08）
 	GroupName string            `json:",default="`
@@ -62,8 +73,10 @@ func (c *Config) Validate() error {
 		return errors.New("config: GatewayAddr 不可为空")
 	}
 	if !c.Plaintext {
-		// 双向 TLS 证书体系待 ASM-011 确认，禁止静默降级为明文
-		return errors.New("config: 需先配置 gRPC 双向 TLS 证书（ASM-011 未确认），请勿关闭 plaintext")
+		// 双向 TLS（FR-CE-10）：证书缺项在启动期失败，禁止「以为加密了其实是明文」
+		if err := c.TLSFiles().Validate("探针 gRPC 客户端"); err != nil {
+			return err
+		}
 	}
 	if c.CacheMaxBytes <= 0 {
 		return errors.New("config: CacheMaxBytes 必须为正数，否则无法保证达上限不静默丢数")
@@ -90,4 +103,14 @@ func (c *Config) Validate() error {
 		c.CollectItems = DefaultCollectItems
 	}
 	return nil
+}
+
+// TLSFiles 证书路径三件套，供启动校验与客户端装配共用，避免两处字段拼装漂移。
+func (c Config) TLSFiles() tlsutil.Files {
+	return tlsutil.Files{
+		CAFile:     c.TLSCAFile,
+		CertFile:   c.TLSCertFile,
+		KeyFile:    c.TLSKeyFile,
+		ServerName: c.TLSServerName,
+	}
 }

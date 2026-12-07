@@ -133,10 +133,22 @@ zmonit:
     gateway-addr: ${CE_GATEWAY_ADDR:127.0.0.1:9090}      # 网关 gRPC 地址
     timeout-ms: ${CE_TIMEOUT_MS:3000}                    # 单次调用 deadline
     plaintext: ${CE_GRPC_PLAINTEXT:true}                 # 仅本地开发为 true，生产必须 mTLS
+    # 双向 TLS（FR-CE-10，§8.3）：plaintext=false 时三项缺一即启动失败
+    # 证书路径由部署挂载，私钥不入仓（G-17）
+    tls:
+      ca-file: ${CE_TLS_CA:}
+      cert-file: ${CE_TLS_CERT:}
+      key-file: ${CE_TLS_KEY:}
+      server-name: ${CE_TLS_SERVER_NAME:}                # 证书 SAN 与地址不一致时显式指定
   # gRPC 服务端（ASM-015 / ADR-001）：向 Go 收敛侧只读导出 CMDB 依赖拓扑
   grpc:
     port: ${CMDB_GRPC_PORT:9091}
     plaintext: ${CMDB_GRPC_PLAINTEXT:true}               # 仅本地开发为 true，生产必须 mTLS
+    # 双向 TLS（FR-CE-10）：要求 Go 侧出示客户端证书（ClientAuth.REQUIRE）
+    tls:
+      ca-file: ${CMDB_TLS_CA:}
+      cert-file: ${CMDB_TLS_CERT:}
+      key-file: ${CMDB_TLS_KEY:}
   # 拓扑快照导出策略（容量保护，参数化避免写死）
   topology:
     page-size: ${TOPOLOGY_PAGE_SIZE:500}                 # 未指定时每页条数

@@ -31,7 +31,7 @@
 |---|---|---|---|
 | §8.1 性能 | 页面响应 ≤2 秒；告警触发到通知 ≤1 分钟 | `scripts/perf/baseline.mjs`：监控总览 P95 66ms、资产/告警/工单/巡检/报表 P95 ≤13ms；告警通知端到端 8.9s | 符合（单机、小数据量；未做容量上限压测） |
 | §8.2 可靠性 | 关键链路失败重试与幂等 | 告警成单幂等（`uk_source`）、脚本执行 `insertExecutionIfAbsent`、升级 `uk_escalation_alert` 抢占、发现回写批次号撞号重试 | 符合（未做故障注入演练） |
-| §8.3 安全 | 采集/指令加密双向认证、探针密钥注册 | **双向 TLS 未实现**：`GrpcClientConfig`/`GrpcServerConfig`/`topology cache` 在 `plaintext=false` 时直接抛错 | 偏差，需 ASM-011 证书体系后补齐 |
+| §8.3 安全 | 采集/指令加密双向认证、探针密钥注册 | `server/internal/tlsutil` 双向证书装配 + Java `ClientAuth.REQUIRE`；真实握手用例证明「带证书可连、明文被拒、只有 CA 无客户端证书被拒」；探针注册密钥 + nonce 防重放已有用例 | **符合**（Go 侧已实测；Java↔Go 跨进程未联调） |
 | §8.4 兼容性 | Windows/Linux、SNMP、Chrome/Edge | 仅 Windows 探针跑过；Linux 探针、SNMP 采集、Edge 浏览器未验证 | 未取证 |
 | §8.5 容量 | 接入规模/QPS/保留周期 | ASM-004 未定，未做压测 | 待确认 |
 | §8.6 审计 | 留存 ≥6 个月且可配置、不可物理删除 | 留存天数可配；无删除入口（E2E 404/405）；**新增留存跨度取证**：造一条 200 天前记录后按时间范围检索可检出（`total=1`，`2026-05-21T00:42:02`），且 `information_schema.EVENTS` 中无涉及 `sys_audit_log` 的定时清理事件 | 符合（归档迁移仍未实施，见第五节） |
@@ -61,7 +61,7 @@ ASM-001（部署形态）、ASM-002（接口规范）、ASM-003（工期）、AS
 1. **CHK-STK-04 Elasticsearch 回灌重建**：实现与对账接口已就位（`AuditIndexService`），**缺真实 ES 环境实测**；增量同步（RocketMQ）仍未接入。
 2. **CHK-STK-02 APISIX 接入**：配置已就位（`deploy/apisix`），**缺部署取证**；端/域前缀拆分仍属偏差。
 3. **CHK-STK-01 Go 网关注册**：注册器已实现（`internal/nacos` + 4 例单测），**缺部署环境取证**；ASM-012（NAT 后注册地址不可达）未确认。
-4. **§8.3 双向 TLS**：等 ASM-011 证书体系，不能先编码臆造。
+4. **§8.3 双向 TLS**：已用自签 CA 落地（`go run ./cmd/gencerts`），并有真实握手用例；生产只需按 ASM-011 体系替换证书文件，不改代码。剩余：Java↔Go 跨进程联调未做。
 5. **§8.4 兼容性**：需一台 Linux 环境与一次 Edge 冒烟。
 6. **FR 逐条覆盖矩阵**：`docs/fr-coverage.md` 已复核至 53 项：**✅51 / 🟡1 / ❌1**（2026-12-07）。剩余两项均有明确归因，不是开发漏项：CE-10 双向认证等 ASM-011 证书体系，OM-09 真实通知渠道等 ASM-006 渠道选型。
 

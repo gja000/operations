@@ -76,3 +76,14 @@ Nacos:
   BeatIntervalSec: 5          # 心跳周期，须明显小于 Nacos 实例过期时间
   TimeoutMs: 3000
   # Username / Password 由 NACOS_USERNAME / NACOS_PASSWORD 注入，仓库内不出现明文
+
+# --- 双向 TLS（FR-CE-10，§8.3）---
+# 生产必须 Enabled=true 并挂载证书；三项缺一即拒绝启动，禁止静默降级为明文。
+# 本地联调用 `go run ./cmd/gencerts -out certs` 生成自签材料（仅开发用，禁入生产）。
+# 拓扑快照通道与此共用同一套证书，不再单独配置第二信任源。
+Tls:
+  Enabled: false
+  CAFile: ./certs/ca.crt
+  CertFile: ./certs/server.crt
+  KeyFile: ./certs/server.key
+  ServerName: ""                # 客户端侧（拓扑通道）用；证书 SAN 与目标地址不一致时显式指定

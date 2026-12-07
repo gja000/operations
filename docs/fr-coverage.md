@@ -26,7 +26,7 @@
 | CE-07 | 注册密钥认证 | `Register`、`equalHash` 常量时间比较、`PROBE_KEY_PEPPER` 注入 | 单测 `TestRegisterEnforcesKeyAndNonce`（白名单外拒注册、错密钥拒、库内只存摘要）+ `gateway_guard_test.go` 入口校验 | ✅ |
 | CE-08 | 心跳、离线阈值与离线告警 | `Heartbeat`、`watchdog` 离线看门狗、阈值配置化 | 单测 `TestHeartbeatBindsCredentialToProbe`（凭据挪用被拒、周期下发）+ `TestScanMarksOfflineAndNotifiesOnce`（置离线、只告警一次、恢复清标记） | ✅ |
 | CE-09 | 分组标签纳管与远程升级可回退 | `group_name`/`tags` 落库、`UPGRADE` 任务、`-rollback-upgrade` | 单测 `upgrade_test.go` 7 例（原子替换+保留 .old、校验和不符不动文件、缺校验和拒装、超限中止、回退还原）+ 注册用例断言 group/tags 落库 | ✅ |
-| CE-10 | 采集与指令双向认证（mTLS） | 未实现：`GrpcClientConfig`/`GrpcServerConfig`/`topology` 在 `plaintext=false` 时直接抛错 | — | ❌（等 ASM-011 证书体系） |
+| CE-10 | 采集与指令双向认证（mTLS） | `server/internal/tlsutil`（双向证书装配）、网关 `Tls` 配置、探针 `TLSCAFile/TLSCertFile/TLSKeyFile`、Java `GrpcClientConfig`/`GrpcServerConfig`（`ClientAuth.REQUIRE`）、`cmd/gencerts` 自签工具 | 真实握手 `TestMutualTLSHandshake` 3 例（带证书握手成功 / 明文客户端被拒 / 只有 CA 无客户端证书被拒）+ `TestTlsConfigIsParsed` / `TestTlsDisabledSkipsFileCheck`（yaml 字段生效、缺项拒绝启动）；mvn 78 例通过 | ✅（Go 侧已实测；Java↔Go 跨进程未联调） |
 | CE-11 | 一次性凭据防重放、缓存淘汰留痕 | 短期凭据表、`ce_probe_nonce` 唯一键、`enforceCacheLimit` 留痕 | 单测 `TestRegisterEnforcesKeyAndNonce`（同一 nonce 重放 → PermissionDenied）+ `TestNewNonceIsRandomAndFixedWidth`（200 次无重复）+ `TestEnforceCacheLimitReportsEvent` | ✅ |
 | CE-12 | 断网本地缓存、恢复补传、去重不丢数 | `agent/internal/cache`、`uk_report_dedup`、`DedupKey` | 单测 5 例（`TestRunTaskCachesReportWhenUploadFails`、`TestFlushCache*` 等） | ✅ |
 
@@ -85,14 +85,14 @@
 
 | 端 | ✅ 已实现并验证 | 🟡 已实现未验证 | ❌ 未实现 | 合计 |
 |---|---|---|---|---|
-| CE | 11 | 0 | 1 | 12 |
+| CE | 12 | 0 | 0 | 12 |
 | OM | 28 | 1 | 0 | 29 |
 | ES | 12 | 0 | 0 | 12 |
-| **合计** | **51** | **1** | **1** | **53** |
+| **合计** | **52** | **1** | **0** | **53** |
 
 结论：
 
-1. **唯一 ❌ 是 CE-10 双向认证**，被 ASM-011（密钥托管/证书体系）卡住，不能先编码臆造——不是开发漏项。
+1. **已无 ❌**：CE-10 双向认证采用自签 CA 落地（`cmd/gencerts` + `server/internal/tlsutil`），Go 侧以真实握手验证了「带证书可连、明文被拒、无客户端证书被拒」；生产替换证书体系只换证书文件，不改代码。Java 侧装配已完成但未与 Go 做跨进程联调。
 2. **唯一剩项 🟡 是 OM-09 的电话外呼**：IM（企业微信机器人）与 SMS（通用 HTTP 网关）已真实落地并由 9 例单测覆盖，仅 PHONE 因 ASM-006 未选定外呼服务商而缺口；`NotifyChannel` 已抽象，接入只需新增一个实现类并注入配置。
 3. CE 侧 7 项补齐方式：探针侧用纯单测（自愈/升级/采集项/nonce），网关侧用**真实 MySQL 集成用例**（`ZMONIT_TEST_DSN` 注入，未设时自动 skip），因为 nonce 唯一键、凭据过期、批次过滤、离线标记都是 SQL 语义。
 4. ES-06 / ES-07 补齐方式：服务层单测（`EsServiceRequestApprovalTest` 10 例、`EsUrgeFrequencyTest` 5 例），不依赖外部系统；ES-07 的频控窗口取自 `zmonit.es.urge-interval-minutes`，用例改了配置值验证「窗口来自配置而非常量」。Java 侧单测总数 54 → 69，全通过。
