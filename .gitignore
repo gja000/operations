@@ -51,4 +51,8 @@ web/*.log
 # 后端 Java（server/）
 server/**/target/
 server/**/*.log
+server/**/*.err
 server/**/logs/
+# 本地启动日志（根目录）
+/*.log
+/*.err

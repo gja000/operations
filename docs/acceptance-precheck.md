@@ -58,6 +58,8 @@ ASM-001（部署形态）、ASM-002（接口规范）、ASM-003（工期）、AS
 
 ## 五、本清单暴露的新缺口（按优先级）
 
+> **2026-12-07 取证尝试记录**：Docker Desktop 已启动（Linux 引擎，12C/16G），但三个镜像渠道均不可用——Docker Hub 经 `docker.mirrors.ustc.edu.cn` 返回 `EOF`；代理 `docker.1ms.run` 拉 Nacos 大镜像长时间停在层解压前（层已 `Download complete` 但镜像未落盘）；GitHub 发行包 HEAD 请求超时。CHK-STK-01/02/04 仍未取证，待网络恢复或提供内网 registry 后重试。
+
 1. **CHK-STK-04 Elasticsearch 回灌重建**：实现与对账接口已就位（`AuditIndexService`），**缺真实 ES 环境实测**；增量同步（RocketMQ）仍未接入。
 2. **CHK-STK-02 APISIX 接入**：配置已就位（`deploy/apisix`），**缺部署取证**；端/域前缀拆分仍属偏差。
 3. **CHK-STK-01 Go 网关注册**：注册器已实现（`internal/nacos` + 4 例单测），**缺部署环境取证**；ASM-012（NAT 后注册地址不可达）未确认。
