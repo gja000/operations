@@ -1,0 +1,159 @@
+// 监控观测（P3）对内契约。
+//
+// 属主：metric_sample / monitor_view / monitor_dashboard 三表归 Go 采集网关
+//       （AGENTS.md §0.9 框架 A 含「采集网关（注册/心跳/上报接收）」），
+//       指标由上报入口直接落库，避免大数据量跨栈转发；
+//       Java（框架 B「监控观测」）只经本服务只读查询，禁止直连上述表。
+//
+// 依据：《ZMONIT 一体化运维平台需求文档》V1.0
+//   §5.3 环节二：实时观测（视图、大盘、曲线、拓扑、下钻）
+//   §8.1 主要页面响应 ≤ 2 秒
+//
+// 权限边界：本服务不做权限判定，只接受调用方下推的数据范围条件（scope_*）。
+//           IR-10 的双条件校验（角色权限 + 数据可见范围）在 Java 服务端完成，
+//           禁止把权限判定结果塞进 proto 传递（§0.10 gRPC 规范）。
+syntax = "proto3";
+
+package ce.v1;
+
+option go_package = "github.com/gja000/operations/api/ce/v1;cev1";
+option java_package = "io.zmonit.api.ce.v1";
+option java_multiple_files = true;
+
+service MonitorQuery {
+  // 视图口径列表（FR-OM-01）：聚合方式与阈值由服务端配置决定，前端不自行判定
+  rpc ListViews(ListViewsRequest) returns (ListViewsResponse);
+  // 大盘配置（FR-OM-02）
+  rpc ListDashboards(ListDashboardsRequest) returns (ListDashboardsResponse);
+  // 指标曲线（FR-OM-03）：按窗口聚合返回时间序列，用于大盘曲线与资产下钻
+  rpc QuerySeries(QuerySeriesRequest) returns (QuerySeriesResponse);
+  // 各主机最新指标（FR-OM-05）：资产列表着色与拓扑视图着色
+  rpc QueryLatest(QueryLatestRequest) returns (QueryLatestResponse);
+  // 大盘概览（FR-OM-02）：按视图统计均值/峰值/告警台数，一次查询返回
+  rpc QueryOverview(QueryOverviewRequest) returns (QueryOverviewResponse);
+}
+
+// ------------------------------------------------------------------ 视图与大盘
+
+message MonitorView {
+  string view_code = 1;
+  string view_name = 2;
+  string metric = 3;
+  string unit = 4;
+  string agg = 5;                 // AVG / MAX / MIN
+  double warn_threshold = 6;      // 未配置时为 NaN 语义，由 has_warn 区分
+  double crit_threshold = 7;
+  bool has_warn = 8;
+  bool has_crit = 9;
+  bool higher_is_worse = 10;
+  int32 sort_no = 11;
+  string description = 12;
+}
+
+message ListViewsRequest {
+  bool enabled_only = 1;
+}
+
+message ListViewsResponse {
+  repeated MonitorView list = 1;
+}
+
+message Dashboard {
+  string dash_code = 1;
+  string dash_name = 2;
+  repeated string view_codes = 3;
+  bool is_default = 4;
+  string remark = 5;
+}
+
+message ListDashboardsRequest {
+  bool enabled_only = 1;
+}
+
+message ListDashboardsResponse {
+  repeated Dashboard list = 1;
+}
+
+// ------------------------------------------------------------------ 曲线
+
+message QuerySeriesRequest {
+  string metric = 1;              // 必填，对应 monitor_view.metric
+  string probe_id = 2;            // 与 source_ip 二选一；都为空表示全范围聚合
+  string source_ip = 3;
+  int64 from_ts = 4;              // epoch 毫秒（UTC），0 表示取 to_ts 前默认跨度
+  int64 to_ts = 5;                // 0 表示当前时间
+  int32 step_sec = 6;             // 0 表示使用服务端默认粒度
+  string agg = 7;                 // 覆盖视图默认聚合：AVG/MAX/MIN，空表示用视图口径
+
+  // IR-10 数据范围由 Java 换算后下推；restricted=true 且 ips 为空时不返回任何点
+  bool scope_restricted = 8;
+  repeated string scope_ips = 9;
+}
+
+message SeriesPoint {
+  int64 ts = 1;                   // 窗口起点，epoch 毫秒（UTC）
+  double value = 2;
+  int32 level = 3;                // 0 正常 1 警告 2 严重，由服务端按视图阈值判定
+}
+
+message QuerySeriesResponse {
+  string metric = 1;
+  string unit = 2;
+  repeated SeriesPoint points = 3;
+  int64 truncated = 4;            // 超出点数上限被截断时返回实际丢弃数，前端须显式提示
+}
+
+// ------------------------------------------------------------------ 最新值
+
+message QueryLatestRequest {
+  bool scope_restricted = 1;
+  repeated string scope_ips = 2;
+  repeated string metrics = 3;    // 空表示取全部启用视图的指标
+  int64 within_sec = 4;           // 只取该时间窗内的最新点，0 表示服务端默认
+}
+
+message HostMetric {
+  string probe_id = 1;
+  string source_ip = 2;
+  string hostname = 3;
+  string ci_no = 4;
+  string metric = 5;
+  string unit = 6;
+  double value = 7;
+  int64 sample_at = 8;            // epoch 毫秒（UTC）
+  int32 level = 9;                // 0 正常 1 警告 2 严重
+}
+
+message QueryLatestResponse {
+  repeated HostMetric list = 1;
+  int64 total_hosts = 2;          // 命中主机数，用于「无数据」显式提示
+}
+
+// ------------------------------------------------------------------ 大盘概览
+
+message QueryOverviewRequest {
+  bool scope_restricted = 1;
+  repeated string scope_ips = 2;
+  int64 within_sec = 3;           // 统计窗口，0 表示服务端默认
+}
+
+message ViewStat {
+  string view_code = 1;
+  string view_name = 2;
+  string metric = 3;
+  string unit = 4;
+  double avg_value = 5;
+  double max_value = 6;
+  double min_value = 7;
+  int64 host_count = 8;           // 有数据的探针数
+  int64 warn_count = 9;           // 达到警告阈值的探针数
+  int64 crit_count = 10;          // 达到严重阈值的探针数
+  int64 updated_at = 11;          // 最近样本时间，epoch 毫秒
+}
+
+message QueryOverviewResponse {
+  repeated ViewStat list = 1;
+  int64 total_hosts = 2;
+  bool has_data = 3;              // false 时前端须显示「暂无采集数据」而非空白
+  int64 data_from = 4;            // 本次统计最早样本时间，便于判断数据新鲜度
+}

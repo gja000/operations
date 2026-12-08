@@ -13,9 +13,9 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     proxy: {
-      // 预留给后续 go-zero 后端（当前前端全部使用本地 mock 数据）
+      // 开发期直连 zmonit-cmdb（Spring Cloud）。上线经 APISIX 统一入口，前端不得写死服务地址。
       '/api': {
-        target: 'http://127.0.0.1:8888',
+        target: 'http://127.0.0.1:8081',
         changeOrigin: true,
       },
     },

@@ -1,0 +1,162 @@
+# ZMONIT 持续集成（2026-12-07 新增）
+#
+# 目的：把「已验证」从某台开发机搬到流水线，避免
+#   1) 网关侧 MySQL 集成用例因未注入 ZMONIT_TEST_DSN 而静默 skip；
+#   2) 71 项九环节 E2E 只在本地手跑、无人复现。
+#
+# 分层说明（与 AGENTS.md §0.7 阶段门禁对应）：
+#   java-unit / go-unit      → 纯单测，不需要任何中间件，任何提交都跑
+#   integration-mysql        → 真实 MySQL，DDL 全量导入后跑需要库的用例
+#   web-build                → 前端构建，防止改坏依赖或模板
+#   e2e-closure              → 完整栈回归，仅手动触发 + 自建 runner（见文件末说明）
+
+name: ci
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+  workflow_dispatch:
+
+# 同一分支的新提交取消上一轮，节省 runner
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+
+  java-unit:
+    name: Java 单测（Mockito，不连库）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      # protobuf 插件把仓库根 proto/ 作为单一真源（AGENTS.md §0.10），checkout 后即可编译
+      - name: mvn test
+        run: mvn -B -f server/zmonit-cmdb/pom.xml test
+
+      - name: 归档测试报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: server/zmonit-cmdb/target/surefire-reports/
+          retention-days: 7
+
+  go-unit:
+    name: Go 构建 + 单测
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache: true
+
+      # 只构建 server/ 子树：仓库根曾残留无关空文件导致 ./... 失败（历史遗留，未清理）
+      - name: go build
+        run: go build ./server/...
+
+      - name: go vet
+        run: go vet ./server/...
+
+      # 未注入 DSN，需库的用例会自动 skip，此处只保证不编译失败
+      - name: go test
+        run: go test ./server/... -count=1
+
+  integration-mysql:
+    name: 集成用例（真实 MySQL）
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: operations
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      # 用例的开关就是这一行：不设则 t.Skip，等于未验证
+      ZMONIT_TEST_DSN: root:root@tcp(127.0.0.1:3306)/operations?parseTime=true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 导入 DDL（按版本号顺序）
+        env:
+          # 仅 CI 一次性容器内的测试口令，非任何环境真实凭据；用 MYSQL_PWD 避免命令行明文
+          MYSQL_PWD: root
+        run: |
+          set -euo pipefail
+          for f in $(ls db/ddl/*.sql | sort -V); do
+            echo "==> $f"
+            mysql -h 127.0.0.1 -uroot operations < "$f"
+          done
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache: true
+
+      # 覆盖注册 nonce 唯一键、凭据过期、任务批次过滤、离线标记等 SQL 语义用例
+      - name: go test（含集成用例）
+        run: go test ./server/... -count=1 -v
+
+  web-build:
+    name: 前端构建
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci
+        working-directory: web
+
+      - run: npm run build
+        working-directory: web
+
+  e2e-closure:
+    name: 九环节闭环回归（需完整栈）
+    # 该用例需要 MySQL + Java(8081) + Go 网关(gRPC 9090 / 拓扑 9091) 同时在线，
+    # 托管 runner 无法预置，因此限定自建 runner 且只允许手动触发。
+    # 仓库变量（Settings → Variables）可覆盖：ZMONIT_BASE / ZMONIT_UID / ZMONIT_PROBE
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, zmonit-e2e]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 健康检查（服务未起时快速失败，避免跑出误导性结果）
+        run: |
+          curl -fsS "${ZMONIT_BASE%/api/v1}/actuator/health" || curl -fsS "${ZMONIT_BASE%/api/v1}/api/v1/health"
+        env:
+          ZMONIT_BASE: ${{ vars.ZMONIT_BASE || 'http://127.0.0.1:8081/api/v1' }}
+
+      - name: 闭环回归
+        run: node scripts/e2e/closure-regression.mjs
+        env:
+          ZMONIT_BASE: ${{ vars.ZMONIT_BASE || 'http://127.0.0.1:8081/api/v1' }}
+          ZMONIT_UID: ${{ vars.ZMONIT_UID || '1' }}
+          ZMONIT_PROBE: ${{ vars.ZMONIT_PROBE || 'probe-e2e-01' }}

@@ -1,0 +1,174 @@
+server:
+  port: ${SERVER_PORT:8081}
+  # 端口收敛（CHK-STK-02）：HTTP 只绑本机，外部流量一律经 APISIX（deploy/apisix，监听 9080）。
+  # 后端不再直接对前端/公网暴露；确需跨机联调时显式设 SERVER_ADDR=0.0.0.0，且需在结论中标注该临时改动。
+  address: ${SERVER_ADDR:127.0.0.1}
+  shutdown: graceful
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
+
+spring:
+  application:
+    name: zmonit-cmdb
+  # 敏感项一律环境变量注入，仓库内不出现明文口令（AGENTS-git G-17 / ASM-011 未定前用密钥注入）
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/${MYSQL_DB:operations}?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:}
+    hikari:
+      maximum-pool-size: 10
+      connection-init-sql: "SET time_zone = '+00:00'"
+  cloud:
+    nacos:
+      discovery:
+        enabled: ${NACOS_ENABLED:false}
+        server-addr: ${NACOS_ADDR:127.0.0.1:8848}
+        namespace: ${NACOS_NAMESPACE:public}
+        register-enabled: ${NACOS_ENABLED:false}
+  jackson:
+    default-property-inclusion: non_null
+    time-zone: UTC
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+
+zmonit:
+  security:
+    # 登录态：Bearer 不透明令牌（见 /api/v1/auth/login），三端共用接口以 portal 区分。
+    # dev-header-auth=true 时额外允许 X-User-Id 模拟登录，仅限本地联调；
+    # 生产必须置 false，否则等同于无鉴权（启动时会打 WARN）。
+    dev-header-auth: ${DEV_HEADER_AUTH:true}
+    session:
+      ttl-seconds: ${SESSION_TTL_SECONDS:28800}          # 会话有效期，默认 8 小时
+      login-max-failures: ${LOGIN_MAX_FAILURES:5}        # 窗口内允许的失败次数
+      login-window-seconds: ${LOGIN_WINDOW_SECONDS:600}  # 失败计数窗口
+  cmdb:
+    # 探针台账按数据范围过滤时，允许换算的最大资产 IP 数量（IR-10）。
+    # 超过该值显式报错而非静默截断/放行；资产规模扩大后应改为探针注册回写 ci_no。
+    probe-scope-max-ips: ${PROBE_SCOPE_MAX_IPS:2000}
+  # 告警通知与成单（P4，FR-OM-09/10）
+  # 级别-渠道映射对应需求 §7.1；ASM-006（渠道服务商）未确认前只落地站内消息，
+  # 电话/IM/短信保留映射但由 NotifyChannel 接口占位，未接入时显式降级并告警。
+  alert:
+    channels:
+      p0: PHONE,IM,SMS
+      p1: PHONE,IM
+      p2: IM,SMS
+      p3: IM
+      p4: INBOX
+    receivers: OPS_ENGINEER,DUTY      # 站内消息接收角色码
+    scan-interval-ms: ${ALERT_SCAN_INTERVAL_MS:10000}
+    scan-initial-delay-ms: ${ALERT_SCAN_INITIAL_DELAY_MS:15000}
+    scan-limit: ${ALERT_SCAN_LIMIT:50}
+    auto-ticket: ${ALERT_AUTO_TICKET:true}
+    # 配置渠道全部未送达时降级为站内消息；ASM-006 确认后接入真实渠道再关闭
+    fallback-inbox: ${ALERT_FALLBACK_INBOX:true}
+    # 未响应升级（FR-OM-08，§7.1）：权威值在表 alert_escalation_policy，
+    # 此处仅为策略表缺该级别时的兜底；0=立即升级，-1=不升级（P4）
+    escalation-enabled: ${ALERT_ESCALATION_ENABLED:true}
+    escalation-minutes:
+      p0: 0
+      p1: 30
+      p2: 60
+      p3: 240
+      p4: -1
+    escalation-roles: ${ALERT_ESCALATION_ROLES:OPS_MANAGER,SYS_ADMIN}
+    escalation-scan-interval-ms: ${ALERT_ESCALATION_SCAN_INTERVAL_MS:30000}
+    escalation-scan-initial-delay-ms: ${ALERT_ESCALATION_SCAN_INITIAL_DELAY_MS:30000}
+    escalation-scan-limit: ${ALERT_ESCALATION_SCAN_LIMIT:100}
+    # IM 渠道（FR-OM-09）：企业微信群机器人。webhook 地址本身即凭据（泄漏即可被任意人发消息），
+    # 只允许环境变量注入；未配置时渠道存在但不发送，由 fallback-inbox 降级为站内消息。
+    im:
+      webhook-url: ${ALERT_IM_WEBHOOK:}
+      timeout-ms: ${ALERT_IM_TIMEOUT_MS:3000}
+    # SMS 渠道（FR-OM-09）：通用 HTTP 网关。短信服务商无统一报文（ASM-006 未定），
+    # 因此请求体由部署方用 body-template 提供，支持 ${phone} 与 ${content} 两个占位符；
+    # 注意该值取自环境变量，Spring 只解析一层占位符，模板内的 ${phone} 不会被二次解析。
+    # headers 的值可写 ${ENV_VAR} 注入鉴权串，避免明文入库。
+    sms:
+      gateway-url: ${ALERT_SMS_GATEWAY:}
+      body-template: ${ALERT_SMS_BODY_TEMPLATE:}
+      receivers: ${ALERT_SMS_RECEIVERS:}        # 值班手机号清单，逗号分隔；未配置则不发送
+      timeout-ms: ${ALERT_SMS_TIMEOUT_MS:3000}
+  # 工单中心（P5，FR-OM-11~14）
+  # SLA 响应时限的权威值在表 ticket_sla_policy（管理端可调、变更可留痕）；
+  # 此处仅为策略表缺配置时的兜底，取需求 §7.1 建议值，缺失会打 WARN 提示补配置。
+  ticket:
+    sla-response-minutes:
+      p0: 5
+      p1: 15
+      p2: 30
+      p3: 120
+      p4: 1440
+    auto-dispatch: ${TICKET_AUTO_DISPATCH:true}            # 关闭后全部转人工池，便于分段验收
+    max-active-tickets-per-handler: ${TICKET_MAX_LOAD:10}  # 派单四要素之「处理人负载」上限
+    page-max-size: ${TICKET_PAGE_MAX_SIZE:100}             # 列表单页硬上限
+  # 员工自助端（P7，FR-ES-01~12）
+  # 注意命名：这里的 es 指「员工自助端」，不是搜索引擎（§0.9 命名歧义条款）
+  es:
+    default-priority: ${ES_DEFAULT_PRIORITY:3}          # 员工不自选级别，避免个人报障占用 P0
+    urge-interval-minutes: ${ES_URGE_MINUTES:30}        # 催办频控窗口（FR-ES-07）
+    list-limit: ${ES_LIST_LIMIT:50}
+  # 搜索引擎 Elasticsearch（§0.10 / CHK-STK-04）：只承载可重建的审计检索副本
+  # 审计主存仍是 MySQL 的 sys_audit_log（IR-05），副本任何时候可删、可按主存全量回灌
+  elasticsearch:
+    enabled: ${ES_INDEX_ENABLED:false}                  # 默认关闭：未部署副本时不得假装已同步
+    url: ${ES_URL:http://127.0.0.1:9200}
+    index-prefix: ${ES_INDEX_PREFIX:zmonit-audit}       # 滚动索引前缀，实际索引为 <前缀>-<UTC时间戳>
+    alias: ${ES_ALIAS:zmonit-audit}                     # 读写方只认别名，重建后原子切换
+    batch-size: ${ES_BATCH_SIZE:500}                    # 单次 _bulk 条数
+    timeout-ms: ${ES_TIMEOUT_MS:5000}
+    replicas: ${ES_REPLICAS:0}                          # 单机开发为 0；生产按集群要求调
+    retention-days: ${ES_RETENTION_DAYS:183}            # 不得低于 180（§8.6 审计留存 ≥6 个月）
+  # 消息队列（DEC-001 基线 RocketMQ）：审计事件 → ES 检索副本增量同步（CHK-STK-04）
+  # 未部署 broker 时保持 false：此时不做增量同步，检索副本靠 /audit/index/rebuild 全量回灌维护，
+  # 滞后条数由 /audit/index/status 显式报出，不允许「没同步却说一致」。
+  mq:
+    enabled: ${MQ_ENABLED:false}
+    name-server: ${MQ_NAME_SERVER:}
+    audit-topic: ${MQ_AUDIT_TOPIC:zmonit-audit-event}
+    producer-group: ${MQ_PRODUCER_GROUP:zmonit-cmdb-audit-producer}
+    consumer-group: ${MQ_CONSUMER_GROUP:zmonit-audit-indexer}
+    send-timeout-ms: ${MQ_SEND_TIMEOUT_MS:3000}
+  # 采集网关（Go / go-zero）：跨栈只允许 gRPC，禁止直连其 ce_* 表
+  ce:
+    gateway-addr: ${CE_GATEWAY_ADDR:127.0.0.1:9090}      # 网关 gRPC 地址
+    timeout-ms: ${CE_TIMEOUT_MS:3000}                    # 单次调用 deadline
+    plaintext: ${CE_GRPC_PLAINTEXT:true}                 # 仅本地开发为 true，生产必须 mTLS
+    # 双向 TLS（FR-CE-10，§8.3）：plaintext=false 时三项缺一即启动失败
+    # 证书路径由部署挂载，私钥不入仓（G-17）
+    tls:
+      ca-file: ${CE_TLS_CA:}
+      cert-file: ${CE_TLS_CERT:}
+      key-file: ${CE_TLS_KEY:}
+      server-name: ${CE_TLS_SERVER_NAME:}                # 证书 SAN 与地址不一致时显式指定
+  # gRPC 服务端（ASM-015 / ADR-001）：向 Go 收敛侧只读导出 CMDB 依赖拓扑
+  grpc:
+    port: ${CMDB_GRPC_PORT:9091}
+    plaintext: ${CMDB_GRPC_PLAINTEXT:true}               # 仅本地开发为 true，生产必须 mTLS
+    # 双向 TLS（FR-CE-10）：要求 Go 侧出示客户端证书（ClientAuth.REQUIRE）
+    tls:
+      ca-file: ${CMDB_TLS_CA:}
+      cert-file: ${CMDB_TLS_CERT:}
+      key-file: ${CMDB_TLS_KEY:}
+  # 拓扑快照导出策略（容量保护，参数化避免写死）
+  topology:
+    page-size: ${TOPOLOGY_PAGE_SIZE:500}                 # 未指定时每页条数
+    max-page-size: ${TOPOLOGY_MAX_PAGE_SIZE:2000}        # 单页硬上限
+    max-edges: ${TOPOLOGY_MAX_EDGES:200000}              # 单次快照导出的依赖边上限，超出截断并告警
+
+logging:
+  level:
+    root: INFO
+    io.zmonit: DEBUG
+  # 链路标识直接进日志行，排查时用一个 traceId 串起 Java 与 Go（CHK-STK-05）
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%X{traceId:--}] %logger{36} - %msg%n"

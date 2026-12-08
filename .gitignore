@@ -30,9 +30,29 @@ go.work.sum
 /logs
 *.pprof
 
+# 临时脚本与意外产物（不得入库）
+db/tmp_*.sql
+/$null
+
+# 本地自签证书（含私钥，禁止入库；由 cmd/gencerts 生成，G-17）
+/certs/
+certs/
+*.pem.key
+
 # 前端（web/）
 web/node_modules/
 web/dist/
 web/.vite/
 web/npm-debug.log*
+web/build.log
+web/*.log
 .playwright-cli/
+
+# 后端 Java（server/）
+server/**/target/
+server/**/*.log
+server/**/*.err
+server/**/logs/
+# 本地启动日志（根目录）
+/*.log
+/*.err

@@ -1,0 +1,38 @@
+/**
+ * 应用级基础样式。
+ *
+ * 说明：main.css 提供设计令牌（颜色、阴影、圆角），本文件负责三端布局的
+ * 全局重置与 Element Plus 的少量适配，避免各页面重复声明。
+ */
+
+body {
+  margin: 0;
+  background: #f4f7fc;
+  background-image: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#app {
+  height: 100%;
+}
+
+a {
+  color: inherit;
+}
+
+/* 表格行点击手势统一 */
+.el-table__row {
+  cursor: pointer;
+}
+
+/* 抽屉内边距收敛，避免 Element Plus 默认过宽 */
+.el-drawer__body {
+  padding: 20px 22px;
+}
+
+/* 登录页内的输入框统一圆角与高度 */
+.el-input__wrapper,
+.el-select__wrapper {
+  border-radius: 8px;
+}

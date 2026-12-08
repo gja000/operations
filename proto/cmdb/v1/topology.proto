@@ -1,0 +1,59 @@
+// CMDB 依赖拓扑导出契约（拓扑级告警抑制专用）。
+//
+// 属主：cmdb_ci / cmdb_ci_relation 归 Java 资产 CMDB（AGENTS.md §0.9 框架 B）。
+//       告警收敛归 Go 采集网关（框架 A）。按 §0.9 跨栈红线，Go 不得直连 cmdb 表，
+//       只能经本只读接口获取拓扑，收敛判定在 Go 侧本地完成。
+//
+// 依据：《ZMONIT 一体化运维平台需求文档》V1.0
+//   §7.6 收敛规则第三项：上游故障抑制下游衍生告警
+//   §8.1 告警触发到通知端到端 ≤ 1 分钟
+//   决策：docs/adr/ADR-001-ASM-015-topology-suppression.md
+//
+// 方向语义（关键）：cmdb_ci_relation 为 from DEPENDS_ON to，即 from 依赖 to，
+//   to 是被依赖方（上游提供者）。故障沿 to → from 传播，
+//   故「某资产的上游」= 从该资产出发沿 from → to 可达的节点集合。
+//
+// 只读：本服务不提供任何写入或状态变更方法。
+syntax = "proto3";
+
+package cmdb.v1;
+
+option go_package = "github.com/gja000/operations/api/cmdb/v1;cmdbv1";
+option java_package = "io.zmonit.api.cmdb.v1";
+option java_multiple_files = true;
+
+service TopologyQuery {
+  // 分页导出拓扑快照。首页返回 version，后续页必须以同一 version 请求；
+  // 版本不一致时返回 FailedPrecondition，调用方须从首页重拉（禁止拼接两轮快照）。
+  rpc ExportTopology(ExportTopologyRequest) returns (ExportTopologyResponse);
+}
+
+message ExportTopologyRequest {
+  int32 page_size = 1;      // 0 表示服务端默认；服务端另有硬上限保护
+  string page_token = 2;    // 空表示首页；非空时须与首页 version 配套
+  string version = 3;       // 首页留空；后续页回填首页返回的 version
+}
+
+message ExportTopologyResponse {
+  string version = 1;         // 本轮快照版本，同一轮各页一致
+  repeated TopologyNode nodes = 2;
+  repeated TopologyEdge edges = 3;
+  string next_page_token = 4; // 空表示已是最后一页
+  int64 generated_at = 5;     // 本次响应生成时刻，epoch 毫秒（UTC）
+  bool truncated = 6;         // true 表示触及容量上限被截断，快照不完整
+}
+
+message TopologyNode {
+  uint64 ci_id = 1;           // 连边用的主键
+  string ci_no = 2;           // 业务唯一标识，用于排查与后续按 ci_no 关联（ASM-014）
+  string ip = 3;              // 与告警 source_ip 关联的依据
+  string hostname = 4;
+  string ci_type = 5;         // HOST/DATABASE/APPLICATION/NETWORK/...
+  string status = 6;          // RUNNING/ALERT/OFFLINE/...
+}
+
+message TopologyEdge {
+  uint64 from_ci_id = 1;      // 依赖方（下游消费者）
+  uint64 to_ci_id = 2;        // 被依赖方（上游提供者，故障根因侧）
+  string relation_type = 3;   // DEPENDS_ON/RUNS_ON/CONNECTS_TO，参与抑制的类型由 Go 侧配置白名单决定
+}

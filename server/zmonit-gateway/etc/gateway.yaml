@@ -1,0 +1,89 @@
+Name: zmonit-gateway
+ListenOn: 0.0.0.0:9090
+Mode: dev
+
+# --- 数据源：敏感项一律环境变量注入，仓库内不出现明文口令（AGENTS.md §0.10 / G-17） ---
+# MYSQL_DSN 形如 user:pass@tcp(host:3306)/operations?parseTime=true&loc=UTC&time_zone=%27%2B00%3A00%27
+DataSource: ""
+# 探针密钥哈希的盐值，由 PROBE_KEY_PEPPER 注入；缺失则拒绝启动（禁止用默认值兜底）
+ProbeKeyPepper: ""
+
+# --- 策略参数（全部配置化，禁止硬编码，AGENTS.md §0.11 ①） ---
+HeartbeatIntervalSec: 30     # 下发给探针的心跳周期
+CollectIntervalSec: 60       # 下发给探针的采集周期
+OfflineThresholdSec: 90      # 离线判定阈值：超过该时长无心跳即判离线
+CredentialTTLSec: 3600       # 短期凭据有效期，到期必须重新注册
+OfflineScanIntervalSec: 15   # 离线扫描周期
+MaxPayloadBytes: 1048576     # 单次上报载荷上限，超出拒收
+
+# 探针查询服务分页保护（对内 gRPC）
+DefaultPageSize: 20          # 未指定时每页条数
+ProbeQueryMaxPageSize: 100   # 单页硬上限，超出按此截断
+
+# --- 任务通道（FR-CE-04/05/09，选型见 docs/adr/ADR-002-ce-task-channel.md） ---
+# 探针主动轮询领取任务，任务带租约；超租约回收重投，超次数置放弃。
+# 租约必须显著大于轮询周期，否则任务刚领取就过期会被反复重投（启动时强校验）。
+TaskPollIntervalSec: 5       # 下发给探针的轮询周期
+TaskPullDefault: 10          # 单次领取默认条数
+TaskPullMax: 50              # 单次领取硬上限
+TaskLeaseSec: 60             # 任务租约时长
+TaskReclaimIntervalSec: 15   # 租约回收扫描周期
+TaskMaxAttemptDefault: 3     # 默认最大下发次数，超过置放弃
+TaskReclaimBatch: 200        # 单轮回收上限
+AgentEventBatchMax: 50       # 单次事件上报条数上限（自愈/淘汰/升级留痕）
+
+# --- 探针注册白名单（引导用） ---
+# probeId -> sha256(pepper + probeKey) 的十六进制摘要。
+# 生产环境应由管理端写入 ce_probe 表，本段仅用于 P2 阶段把链路跑通。
+# 注意：此处只存摘要，pepper 与 probeKey 明文均由环境变量注入，不入库不入仓（G-17）。
+AuthorizedProbes:
+  probe-demo-0001: db5c52ccf6a310727c1fff8910a0feea2aba358b71e085bb8f273cd4255e975e
+
+# --- 拓扑级依赖抑制（§7.6 第三步，ASM-015 / ADR-001） ---
+# 通道：Java CMDB 经 gRPC 只读导出拓扑快照，本网关定时拉取后本地算上游闭包，
+# 不直连 cmdb_ci_relation（§0.9 跨栈红线）。
+# 降级取向：拓扑是降噪优化而非告警链路必要条件——拉取失败沿用旧快照，
+# 超期则自动跳过拓扑抑制并按「未抑制」放行（漏抑制只多一条告警，误抑制会让故障无人知晓）。
+Topology:
+  Enabled: true
+  Endpoint: 127.0.0.1:9091      # zmonit-cmdb gRPC 端口（对应 CMDB_GRPC_PORT）
+  Plaintext: true               # 仅本地开发；生产必须双向 TLS（证书体系待 ASM-011）
+  RefreshSec: 300               # 快照刷新周期
+  CallTimeoutMs: 5000           # 单页拉取 deadline
+  PageSize: 500                 # 分页大小
+  MaxPages: 2000                # 分页轮次上限，防 next_page_token 不收敛
+  MaxDepth: 5                   # 上游闭包最大跳数，防深层拓扑放大查询
+  StaleTTLSec: 1800             # 超过该时长未刷新成功即停用快照（不得小于 RefreshSec）
+  MaxNodes: 200000              # 快照节点数上限
+  MaxEdges: 500000              # 快照边数上限
+  # 参与抑制的关系类型白名单；CONNECTS_TO 双向不参与，避免把网络对端误判成根因
+  RelationTypes:
+    - DEPENDS_ON
+    - RUNS_ON
+
+# --- 注册发现（CHK-STK-01） ---
+# ASM-001（部署形态）与 ASM-012（注册地址跨机可达）未确认前保持 Enabled=false：
+# 开发机处于 NAT 之后，注册上报内网 IP 对服务器侧不可达；确认后在部署环境开启。
+# 开启后网关只注册自身（服务名 zmonit-gateway），不做服务发现——调下游仍走配置里的 gRPC 地址。
+# 注册失败不阻塞网关启动，但会打 ERROR 日志，不允许「没注册成功却像成功」。
+Nacos:
+  Enabled: false
+  Addr: 127.0.0.1:8848        # 可被环境变量 NACOS_ADDR 覆盖
+  NamespaceID: ""             # 按环境隔离命名空间；留空为默认 public
+  Group: DEFAULT_GROUP
+  ServiceName: zmonit-gateway
+  Cluster: DEFAULT
+  BeatIntervalSec: 5          # 心跳周期，须明显小于 Nacos 实例过期时间
+  TimeoutMs: 3000
+  # Username / Password 由 NACOS_USERNAME / NACOS_PASSWORD 注入，仓库内不出现明文
+
+# --- 双向 TLS（FR-CE-10，§8.3）---
+# 生产必须 Enabled=true 并挂载证书；三项缺一即拒绝启动，禁止静默降级为明文。
+# 本地联调用 `go run ./cmd/gencerts -out certs` 生成自签材料（仅开发用，禁入生产）。
+# 拓扑快照通道与此共用同一套证书，不再单独配置第二信任源。
+Tls:
+  Enabled: false
+  CAFile: ./certs/ca.crt
+  CertFile: ./certs/server.crt
+  KeyFile: ./certs/server.key
+  ServerName: ""                # 客户端侧（拓扑通道）用；证书 SAN 与目标地址不一致时显式指定

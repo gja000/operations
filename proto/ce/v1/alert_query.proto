@@ -1,0 +1,151 @@
+// 告警环节（P4）对内契约。
+//
+// 属主：alert 表归 Go 采集网关（AGENTS.md §0.9「告警收敛」属框架 A），
+//       因此告警的产生、收敛、落库与状态回写都只由本服务完成；
+//       Java（工单属主）只能通过本服务读取与回写状态，禁止直连 alert 表。
+//
+// 依据：《ZMONIT 一体化运维平台需求文档》V1.0
+//   §5.4 告警要素：来源资产、指标、阈值、级别、时间
+//   §7.1 P0-P4 分级与升级策略
+//   §7.6 收敛四步：同源去重 → 时间窗合并 → 依赖抑制 → 维护窗口静默
+//   §8.1 触发到通知端到端 ≤ 1 分钟
+//
+// 状态约定（与 alert 表一致）：
+//   0 待通知 / 1 已通知待成单 / 2 已成单 / 3 被依赖抑制 / 4 维护窗口静默
+// 只有 1（收敛后且已通知）才允许成单，对应 IR-01「收敛后方可通知与成单」。
+syntax = "proto3";
+
+package ce.v1;
+
+option go_package = "github.com/gja000/operations/api/ce/v1;cev1";
+option java_package = "io.zmonit.api.ce.v1";
+option java_multiple_files = true;
+
+service AlertQuery {
+  // 告警列表（OM 告警中心），按数据可见范围过滤
+  rpc ListAlerts(ListAlertsRequest) returns (ListAlertsResponse);
+  // 告警详情
+  rpc GetAlert(GetAlertRequest) returns (AlertView);
+  // 告警统计，口径与列表一致
+  rpc AlertStats(AlertStatsRequest) returns (AlertStatsResponse);
+  // 待处理告警（state=0 待通知 或 1 已通知待成单），供 Java 工单侧扫描。
+  // 返回 1 时调用方只需补偿成单；返回 0 时需先通知再成单。状态 2/3/4 不会返回。
+  rpc ListPendingAlerts(ListPendingAlertsRequest) returns (ListAlertsResponse);
+  // 通知完成后回写（Java 通知适配层调用）
+  rpc MarkAlertNotified(MarkNotifiedRequest) returns (MarkAck);
+  // 成单完成后回写工单号（Java 工单侧调用）
+  rpc MarkAlertTicketed(MarkTicketedRequest) returns (MarkAck);
+  // 统一告警入口：外部源上报与探针看门狗共用同一收敛链路，保证口径唯一
+  rpc IngestAlert(IngestAlertRequest) returns (IngestAlertResponse);
+}
+
+message AlertView {
+  string alert_no = 1;
+  string dedup_key = 2;
+  string source_type = 3;
+  string source_id = 4;
+  string source_ip = 5;
+  string hostname = 6;
+  string metric = 7;
+  int32 level = 8;                  // 0=P0 .. 4=P4
+  string title = 9;
+  string content = 10;
+  string threshold_desc = 11;       // §5.4 阈值要素
+  int64 first_occur_at = 12;        // epoch 毫秒（UTC）
+  int64 last_occur_at = 13;
+  int32 occur_count = 14;           // 收敛合并次数
+  int32 status = 15;                // 0/1/2/3/4，含义见文件头
+  string suppress_reason = 16;
+  string notify_channels = 17;
+  int64 notified_at = 18;
+  string ticket_no = 19;
+  int64 ticketed_at = 20;
+  int64 created_at = 21;
+}
+
+message ListAlertsRequest {
+  int64 page_no = 1;
+  int64 page_size = 2;
+  int32 level = 3;                  // -1 全部
+  int32 status = 4;                 // -1 全部
+  string keyword = 5;               // alert_no / source_id / source_ip / title 模糊
+  int64 from_ts = 6;                // 发生时间下界（毫秒），0 表示不限
+  int64 to_ts = 7;
+
+  // IR-10 数据范围：alert 无组织归属，由 Java 按来源 IP 换算后下推
+  bool scope_restricted = 8;
+  repeated string scope_ips = 9;
+}
+
+message ListAlertsResponse {
+  int64 total = 1;
+  int64 page_no = 2;
+  int64 page_size = 3;
+  repeated AlertView list = 4;
+}
+
+message GetAlertRequest {
+  string alert_no = 1;
+}
+
+message AlertStatsRequest {
+  bool scope_restricted = 1;
+  repeated string scope_ips = 2;
+}
+
+message AlertStatsResponse {
+  int64 total = 1;
+  int64 pending_notify = 2;         // 待通知
+  int64 notified = 3;               // 已通知待成单
+  int64 ticketed = 4;               // 已成单
+  int64 suppressed = 5;             // 被抑制/静默
+  repeated LevelCount by_level = 6;
+  int64 raw_events = 7;             // 原始告警事件数（合并前 ∑occur_count），用于报表收敛前后对比（FR-OM-25）
+}
+
+message LevelCount {
+  int32 level = 1;
+  int64 count = 2;
+}
+
+message ListPendingAlertsRequest {
+  int64 limit = 1;                  // 单次扫描上限，服务端仍有硬上限保护
+}
+
+message MarkNotifiedRequest {
+  string alert_no = 1;
+  repeated string channels = 2;     // 实际成功的渠道
+  int64 notified_at = 3;
+}
+
+message MarkTicketedRequest {
+  string alert_no = 1;
+  string ticket_no = 2;
+  int64 ticketed_at = 3;
+}
+
+message MarkAck {
+  bool ok = 1;
+  string message = 2;
+}
+
+message IngestAlertRequest {
+  string source_type = 1;           // PROBE / ASSET / EXTERNAL
+  string source_id = 2;
+  string source_ip = 3;
+  string hostname = 4;
+  string metric = 5;                // offline / cpu_usage / ...
+  int32 level = 6;                  // -1 表示交由 alert_rule 判定
+  string title = 7;
+  string content = 8;
+  string threshold_desc = 9;
+  int64 occur_at = 10;              // 毫秒；0 表示服务端当前时间
+}
+
+message IngestAlertResponse {
+  string alert_no = 1;
+  bool merged = 2;                  // true 表示合并进已有告警，未新增
+  bool suppressed = 3;              // true 表示被抑制或静默，不得通知与成单
+  string suppress_reason = 4;
+  int32 level = 5;                  // 实际判定级别
+}
